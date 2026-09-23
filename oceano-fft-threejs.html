@@ -1440,20 +1440,34 @@ void main(){
     // hasta ~2 m, que es lo que abre la ola de proa por los costados.
     float rb = length(xz - uBoyaA.xz);
     float toca = step(-uBoyaA.w, uBoyaA.y) * step(uBoyaA.y, uBoyaA.w);
-    float borde = smoothstep(uBoyaA.w * 0.6, uBoyaA.w * 0.95, rb) * (1.0 - smoothstep(uBoyaA.w * 1.2, uBoyaA.w * 3.2, rb));
     float vB = length(uVelBoyaE);
-    f += (vB * 0.8 + vB * vB * 0.45) * borde * uDt * toca;
+    // Delante del objeto el agua aún no ha roto: solo la media luna de la ola de proa,
+    // pegada a él (hasta 1.3 radios). Por los costados y detrás, donde la ola rompe y
+    // el agua se cierra, la franja llega a 2.4 radios. Con un anillo simétrico la
+    // espuma salía también por delante, en agua a la que la boya no había llegado.
+    vec2 dB = vB > 0.05 ? uVelBoyaE / vB : vec2(0.0);
+    float cosF = dot(xz - uBoyaA.xz, dB) / max(rb, 1e-3);
+    float delante = smoothstep(0.1, 0.7, cosF);
+    float alcance = mix(2.4, 1.3, delante);
+    float borde = smoothstep(uBoyaA.w * 0.6, uBoyaA.w * 0.95, rb) * (1.0 - smoothstep(uBoyaA.w * 1.1, uBoyaA.w * alcance, rb))
+                * mix(1.0, 0.35, delante);
+    f += (vB * 0.35 + vB * vB * 0.12) * borde * uDt * toca;
+    // El agua que la boya empuja viaja con ella y converge delante: el transporte
+    // conservativo amontonaba ahí la espuma de los costados, que acababa adelantándose
+    // al objeto. Delante, hasta ~2 radios, el agua es la recién apartada: sin espuma.
+    float proaB = delante * (1.0 - smoothstep(uBoyaA.w * 1.3, uBoyaA.w * 2.4, rb)) * step(0.3, vB);
+    f *= exp(-uDt * 8.0 * proaB);
     // Estela turbulenta detrás: el agua que se cierra tras la boya atrapa burbujas.
     if (vB > 0.3){
-      vec2 dB = uVelBoyaE / vB, r = xz - uBoyaA.xz;
+      vec2 r = xz - uBoyaA.xz;
       float trasB = -dot(r, dB), latB = abs(dot(r, vec2(-dB.y, dB.x)));
       float colaB = step(0.0, trasB) * (1.0 - smoothstep(1.5, 5.0, trasB)) * (1.0 - smoothstep(0.5, 1.2 + trasB * 0.15, latB));
-      f += vB * vB * 0.25 * colaB * uDt * toca;
+      f += vB * vB * 0.06 * colaB * uDt * toca;
     }
     // Entrada en el agua al soltarla: la cavidad y la corona baten un anillo de espuma
-    // que crece con la velocidad de impacto (a 10 m/s, un anillo blanco de ~3 m).
-    float anilloI = smoothstep(uBoyaA.w * 0.5, uBoyaA.w * 1.2, rb) * (1.0 - smoothstep(uBoyaA.w * 2.0, uBoyaA.w * 4.5, rb));
-    f += uImpactoBoya * 0.35 * anilloI;
+    // que crece con la velocidad de impacto.
+    float anilloI = smoothstep(uBoyaA.w * 0.5, uBoyaA.w * 1.2, rb) * (1.0 - smoothstep(uBoyaA.w * 2.0, uBoyaA.w * 4.0, rb));
+    f += uImpactoBoya * 0.2 * anilloI;
     // Chorro de la hélice, detrás del espejo de popa.
     vec3 lp = (uBarcoInv * vec4(xz.x, 0.0, xz.y, 1.0)).xyz;
     float tras = uCasco.x - lp.z;
@@ -1807,23 +1821,28 @@ void main(){
 
   // Dentro de la zona simulada la estela es la de la simulación (física); la analítica
   // solo queda fuera, con un fundido en la capa absorbente del borde.
+  // Todo lo que dejan los objetos se lee donde el vértice se DIBUJA (xz más el vaivén
+  // horizontal del oleaje), no en su posición de rejilla: los objetos están en su xz
+  // real, y leerlo en la rejilla corría ondas, estela y espuma hasta ±1 m respecto
+  // al casco y la boya (la espuma aparecía delante de ellos).
+  vec2 xzw = xz + d.xz;
   float enZona = 0.0;
   if (uSimZona.w > 0.5){
-    vec2 uvs = (xz - uSimZona.xy) / uSimZona.z;
+    vec2 uvs = (xzw - uSimZona.xy) / uSimZona.z;
     vec2 e = min(uvs, 1.0 - uvs);
     enZona = smoothstep(0.02, 0.12, min(e.x, e.y));
     if (enZona > 0.0)
       d.y += mix(textureLod(uSimQPrev, uvs, 0.0).r, textureLod(uSimQ, uvs, 0.0).r, uSimMezcla) * enZona;
   }
   float analitica = 1.0 - enZona;
-  d.y += estelaKelvin(xz) * analitica;
+  d.y += estelaKelvin(xzw) * analitica;
   // Pendiente de la estela por diferencias finitas: el fragment la usa para
   // inclinar la normal; sin esto la estela no coge luz y no se ve.
   vEstela = vec2(0.0);
   if (analitica > 0.0){
     vec2 ex = vec2(1.5, 0.0), ez = vec2(0.0, 1.5);
-    vEstela = vec2(estelaKelvin(xz + ex) - estelaKelvin(xz - ex),
-                   estelaKelvin(xz + ez) - estelaKelvin(xz - ez)) / 3.0 * analitica;
+    vEstela = vec2(estelaKelvin(xzw + ex) - estelaKelvin(xzw - ex),
+                   estelaKelvin(xzw + ez) - estelaKelvin(xzw - ez)) / 3.0 * analitica;
   }
 
   vWorld = wp + d;
@@ -1947,6 +1966,9 @@ float espumaContacto(vec3 p){
     float ag = min(uObjetos.y, 0.6);
     float ancho = 0.25 + 0.5 * proa + 0.25 * ag;
     e = exp(-d / ancho) * (0.35 + 1.0 * proa + 0.6 * ag) * popa;
+    // Delante de la roda el agua aún no ha tocado el casco: la espuma de proa se
+    // abre hacia los costados, no en un círculo que se adelanta al barco.
+    e *= exp(-max(lp.z - uCasco.x - uCasco.y, 0.0) / 0.25);
   }
   vec2 rb = p.xz - uBoya.xz;
   float db = max(length(rb) - uBoya.w * 0.95, 0.0);
@@ -2176,7 +2198,7 @@ void main(){
   // Ondas de la simulación local (barco, boya) y su agua aireada.
   float aire = 0.0, enZona = 0.0, gradAire = 0.0;
   if (uSimZona.w > 0.5){
-    vec2 uvs = (vXZ - uSimZona.xy) / uSimZona.z;
+    vec2 uvs = (vWorld.xz - uSimZona.xy) / uSimZona.z;   // donde se dibuja (ver WATER_VERT)
     vec2 e = min(uvs, 1.0 - uvs);
     enZona = smoothstep(0.02, 0.12, min(e.x, e.y));
     if (enZona > 0.0){
@@ -2483,7 +2505,7 @@ void main(){
   // saliera blanco pleno, un anillo de 40 m de ancho.
   // Con la simulación local activa el reguero del barco sale de ella (agua aireada que
   // el barco deja de verdad); el analítico queda para cuando está apagada.
-  float est = max(espumaEstela(vXZ) * (1.0 - enZona), espumaContacto(vWorld)) * grano;
+  float est = max(espumaEstela(vWorld.xz) * (1.0 - enZona), espumaContacto(vWorld)) * grano;
   // Solo el agua batida por la hélice (los primeros metros) es espuma entera; el
   // resto del reguero es encaje que se abre.
   nucleo = max(nucleo, smoothstep(1.3, 1.6, est));
@@ -2541,17 +2563,18 @@ void main(){
   if (aire > 0.003){
     // Filamentos: el rastro se deshilacha en vetas a lo largo de la corriente, no es un
     // tubo uniforme. Ruido estirado en la dirección del viento más grano fino.
-    vec2 qa = vec2(dot(vXZ, uViento), dot(vXZ, vec2(-uViento.y, uViento.x)));
+    vec2 pA = vWorld.xz;   // el agua aireada está donde se dibuja, como la simulación
+    vec2 qa = vec2(dot(pA, uViento), dot(pA, vec2(-uViento.y, uViento.x)));
     float fil = 0.35 + 1.3 * granoEspuma(vec2(qa.x * 0.25, qa.y * 1.2) + uDerivaEspuma * 0.3)
-                     * (0.6 + 0.8 * granoEspuma(vXZ * 1.7));
-    // Velo más claro y más gris que antes (0.65 hacia el blanco azulado, 2.0 de
-    // sensibilidad): el rastro de un objeto arrastrado se ve como una neblina gris
+                     * (0.6 + 0.8 * granoEspuma(pA * 1.7));
+    // Velo más claro y más gris que antes (0.65 hacia el blanco azulado), tope 0.7
+    // para que siempre deje ver el agua: el rastro de un objeto arrastrado se ve como una neblina gris
     // azulada durante decenas de segundos, no como una sombra verdosa que se pierde
     // en cuanto el aire baja.
-    float a = 1.0 - exp(-aire * 2.0 * fil);
+    float a = 1.0 - exp(-aire * 1.4 * fil);
     vec3 luzA = cieloMedio + luzSol(L, 0.0) * (max(L.y, 0.0) * sunT);
     vec3 tinte = mix(uScatter * 2.4 + vec3(0.04, 0.07, 0.08), vec3(0.78, 0.9, 0.95), 0.65);
-    color = mix(color, tinte * luzA * 0.6, clamp(a, 0.0, 0.85) * (1.0 - fadeFar));
+    color = mix(color, tinte * luzA * 0.6, clamp(a, 0.0, 0.7) * (1.0 - fadeFar));
     // Espuma blanca en el frente de la mancha: la onda que empuja el objeto barre la
     // espuma hacia fuera y la amontona en el borde, donde el agua aireada acaba de
     // golpe. Son las líneas brillantes que dibuja un objeto arrastrado sobre el velo
@@ -2559,12 +2582,12 @@ void main(){
     // solo blanquea donde el aire es muy denso (el batido junto al objeto). Antes el
     // blanco solo salía a partir de 1.4 y el rastro se quedaba en velo.
     float frente = smoothstep(0.08, 0.35, gradAire) * smoothstep(0.05, 0.25, aire);
-    float blanco = max(frente * 0.9, smoothstep(1.0, 2.2, aire * fil));
+    float blanco = max(frente * 0.55, smoothstep(1.2, 2.6, aire * fil) * 0.8);
     if (blanco > 0.0){
-      float encA = gEnc > 0.0 ? mix(1.0, encajeEspuma(vXZ + uDerivaEspuma * 0.3, clamp(aire * 0.5, 0.0, 1.0)), gEnc) : 1.0;
-      color = mix(color, foamShade, blanco * encA * 0.85 * uFoamOpacity);
+      float encA = gEnc > 0.0 ? mix(1.0, encajeEspuma(pA + uDerivaEspuma * 0.3, clamp(aire * 0.5, 0.0, 1.0)), gEnc) : 1.0;
+      color = mix(color, foamShade, blanco * encA * 0.7 * uFoamOpacity);
     }
-    float mota = smoothstep(0.93, 0.995, ruidoEspuma(vXZ * 14.0 + vec2(uTiempoRacha * 0.4, 0.0)))
+    float mota = smoothstep(0.93, 0.995, ruidoEspuma(pA * 14.0 + vec2(uTiempoRacha * 0.4, 0.0)))
                * a * (1.0 - smoothstep(10.0, 40.0, vDist));
     color += luzA * mota * 0.35;
   }
@@ -3820,7 +3843,9 @@ const simCierre = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentSh
 const simEspuma = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: SIM_ESPUMA_FRAG,
   uniforms: { ...simComun, uEsp: { value: null }, uQ: { value: null },
               uDesplaza: simPrep.uniforms.uDesplaza, uDeriva: { value: new THREE.Vector2() },
-              uTau: { value: 18 }, uVelBarco: { value: 0 },
+              // Vida del agua aireada: 7 s. Con 18 la estela de un objeto arrastrado seguía
+              // dibujada medio minuto después; la real se disuelve en unos segundos.
+              uTau: { value: 7 }, uVelBarco: { value: 0 },
               uVelOla: { value: null }, uCorr: { value: null }, uVelBoyaE: { value: new THREE.Vector2() },
               uImpactoBoya: { value: 0 },
               uBarcoInvPrev: { value: new THREE.Matrix4() }, uBoyaB: { value: new THREE.Vector4() } } });

@@ -1400,6 +1400,7 @@ uniform float uDt, uTau, uVelBarco;
 uniform mat4  uBarcoInvPrev;
 uniform vec4  uBoyaB;
 uniform vec2  uVelBoyaE;          // velocidad horizontal de la boya (m/s)
+uniform float uImpactoBoya;       // velocidad vertical (m/s) con que la boya entra en el agua
 // Posición de origen (téxeles del campo anterior) y lectura con fuera = 0.
 float lee(vec2 src){
   if (any(lessThan(src, vec2(-0.5))) || any(greaterThan(src, vec2(uSimN - 0.5)))) return 0.0;
@@ -1432,10 +1433,27 @@ void main(){
     float dAntes = caladoCasco(xz, uBarcoInvPrev) + caladoBoya(xz, uBoyaB);
     // Sin hélice (velero) el casco deja mucha menos agua blanca que una lancha.
     f += abs(dAhora - dAntes) * mix(0.2, 0.5, uHelice);
-    // La boya arrastrada rompe el agua en su borde y deja burbujas detrás.
+    // La boya arrastrada rompe el agua en su borde y deja burbujas detrás. La ola de
+    // proa de un cuerpo romo rompe en cuanto el Froude pasa de ~0.5 (V > 1.7 m/s para
+    // 1.2 m) y el aire que atrapa crece con V², no con V: con el término lineal solo,
+    // arrastrarla a 3 m/s dejaba un velo que apenas se veía. La franja se ensancha
+    // hasta ~2 m, que es lo que abre la ola de proa por los costados.
     float rb = length(xz - uBoyaA.xz);
-    float borde = smoothstep(uBoyaA.w * 0.6, uBoyaA.w * 0.95, rb) * (1.0 - smoothstep(uBoyaA.w * 1.1, uBoyaA.w * 1.8, rb));
-    f += length(uVelBoyaE) * 0.8 * borde * uDt * step(-uBoyaA.w, uBoyaA.y) * step(uBoyaA.y, uBoyaA.w);
+    float toca = step(-uBoyaA.w, uBoyaA.y) * step(uBoyaA.y, uBoyaA.w);
+    float borde = smoothstep(uBoyaA.w * 0.6, uBoyaA.w * 0.95, rb) * (1.0 - smoothstep(uBoyaA.w * 1.2, uBoyaA.w * 3.2, rb));
+    float vB = length(uVelBoyaE);
+    f += (vB * 0.8 + vB * vB * 0.45) * borde * uDt * toca;
+    // Estela turbulenta detrás: el agua que se cierra tras la boya atrapa burbujas.
+    if (vB > 0.3){
+      vec2 dB = uVelBoyaE / vB, r = xz - uBoyaA.xz;
+      float trasB = -dot(r, dB), latB = abs(dot(r, vec2(-dB.y, dB.x)));
+      float colaB = step(0.0, trasB) * (1.0 - smoothstep(1.5, 5.0, trasB)) * (1.0 - smoothstep(0.5, 1.2 + trasB * 0.15, latB));
+      f += vB * vB * 0.25 * colaB * uDt * toca;
+    }
+    // Entrada en el agua al soltarla: la cavidad y la corona baten un anillo de espuma
+    // que crece con la velocidad de impacto (a 10 m/s, un anillo blanco de ~3 m).
+    float anilloI = smoothstep(uBoyaA.w * 0.5, uBoyaA.w * 1.2, rb) * (1.0 - smoothstep(uBoyaA.w * 2.0, uBoyaA.w * 4.5, rb));
+    f += uImpactoBoya * 0.35 * anilloI;
     // Chorro de la hélice, detrás del espejo de popa.
     vec3 lp = (uBarcoInv * vec4(xz.x, 0.0, xz.y, 1.0)).xyz;
     float tras = uCasco.x - lp.z;
@@ -1936,6 +1954,15 @@ float espumaContacto(vec3 p){
   e = max(e, exp(-db / (0.12 + 0.2 * uObjetos.z)) * (0.1 + 0.7 * uObjetos.z));
   return e;
 }
+// Cercanía a los objetos (1 pegado al casco o a la boya, cae en ~1 m y ~0.5 m).
+float cercaObjetos(vec3 p){
+  if (uObjetos.x < 0.5) return 0.0;
+  float c = 0.0;
+  vec3 lp = (uBarcoInv * vec4(p, 1.0)).xyz;
+  if (dot(lp.xz, lp.xz) < 400.0) c = exp(-max(distCasco(lp), 0.0) / 1.0);
+  float db = max(length(p.xz - uBoya.xz) - uBoya.w * 0.95, 0.0);
+  return max(c, exp(-db / 0.5));
+}
 
 varying vec3 vWorld;
 varying vec3 vDisp;
@@ -2147,7 +2174,7 @@ void main(){
 
   slope *= uNormalStrength;
   // Ondas de la simulación local (barco, boya) y su agua aireada.
-  float aire = 0.0, enZona = 0.0;
+  float aire = 0.0, enZona = 0.0, gradAire = 0.0;
   if (uSimZona.w > 0.5){
     vec2 uvs = (vXZ - uSimZona.xy) / uSimZona.z;
     vec2 e = min(uvs, 1.0 - uvs);
@@ -2158,6 +2185,10 @@ void main(){
       float hb = texture2D(uSimQ, uvs - vec2(0.0, tx)).r, ht = texture2D(uSimQ, uvs + vec2(0.0, tx)).r;
       slope += vec2(hr - hl, ht - hb) / (2.0 * dx) * enZona;
       aire = texture2D(uSimEsp, uvs).r * enZona;
+      // Pendiente del agua aireada (1/m): el frente donde acaba la mancha.
+      gradAire = length(vec2(texture2D(uSimEsp, uvs + vec2(tx, 0.0)).r - texture2D(uSimEsp, uvs - vec2(tx, 0.0)).r,
+                             texture2D(uSimEsp, uvs + vec2(0.0, tx)).r - texture2D(uSimEsp, uvs - vec2(0.0, tx)).r))
+                / (2.0 * dx) * enZona;
     }
   }
   // Anillos de impacto de la lluvia. Solo cerca: más allá de ~35 m son subpíxel.
@@ -2436,6 +2467,17 @@ void main(){
   // se abra. Es lo que funde la cabrilla con el mar en vez de dejarla recortada. Nace
   // por debajo del umbral del encaje (media huella más de extensión).
   float burbujas = smoothstep(0.3, 1.1, foamB / max(corteRes, 1e-6)) * (1.0 - fadeFar);
+  // La espuma de cresta que pasa junto al casco o la boya no lo atraviesa: choca, se
+  // amontona contra él y lo rodea con una orla blanca; incluso la que ya era encaje
+  // fino se vuelve a batir al golpear.
+  float cerca = cercaObjetos(vWorld);
+  if (cerca > 0.01){
+    float pasa = smoothstep(0.25, 1.0, foamB / max(corteRes, 1e-6)) * cerca;
+    nucleo = max(nucleo, pasa);
+    resto  = max(resto, pasa);
+    fresca = max(fresca, pasa * 0.8);
+    burbujas = max(burbujas, pasa);
+  }
   // La estela entra por el mismo camino pero con escala absoluta: pasarla por el
   // umbral relativo hacía que con viento flojo (umbral casi nulo) todo su borde
   // saliera blanco pleno, un anillo de 40 m de ancho.
@@ -2502,11 +2544,26 @@ void main(){
     vec2 qa = vec2(dot(vXZ, uViento), dot(vXZ, vec2(-uViento.y, uViento.x)));
     float fil = 0.35 + 1.3 * granoEspuma(vec2(qa.x * 0.25, qa.y * 1.2) + uDerivaEspuma * 0.3)
                      * (0.6 + 0.8 * granoEspuma(vXZ * 1.7));
-    float a = 1.0 - exp(-aire * 1.3 * fil);
+    // Velo más claro y más gris que antes (0.65 hacia el blanco azulado, 2.0 de
+    // sensibilidad): el rastro de un objeto arrastrado se ve como una neblina gris
+    // azulada durante decenas de segundos, no como una sombra verdosa que se pierde
+    // en cuanto el aire baja.
+    float a = 1.0 - exp(-aire * 2.0 * fil);
     vec3 luzA = cieloMedio + luzSol(L, 0.0) * (max(L.y, 0.0) * sunT);
-    vec3 tinte = mix(uScatter * 2.4 + vec3(0.04, 0.07, 0.08), vec3(0.78, 0.9, 0.95), 0.5);
-    color = mix(color, tinte * luzA * 0.55, clamp(a, 0.0, 0.85) * (1.0 - fadeFar));
-    color = mix(color, foamShade, smoothstep(1.4, 2.8, aire * fil) * 0.6);
+    vec3 tinte = mix(uScatter * 2.4 + vec3(0.04, 0.07, 0.08), vec3(0.78, 0.9, 0.95), 0.65);
+    color = mix(color, tinte * luzA * 0.6, clamp(a, 0.0, 0.85) * (1.0 - fadeFar));
+    // Espuma blanca en el frente de la mancha: la onda que empuja el objeto barre la
+    // espuma hacia fuera y la amontona en el borde, donde el agua aireada acaba de
+    // golpe. Son las líneas brillantes que dibuja un objeto arrastrado sobre el velo
+    // gris azulado del interior. Se toma de la pendiente del campo (1/m); el núcleo
+    // solo blanquea donde el aire es muy denso (el batido junto al objeto). Antes el
+    // blanco solo salía a partir de 1.4 y el rastro se quedaba en velo.
+    float frente = smoothstep(0.08, 0.35, gradAire) * smoothstep(0.05, 0.25, aire);
+    float blanco = max(frente * 0.9, smoothstep(1.0, 2.2, aire * fil));
+    if (blanco > 0.0){
+      float encA = gEnc > 0.0 ? mix(1.0, encajeEspuma(vXZ + uDerivaEspuma * 0.3, clamp(aire * 0.5, 0.0, 1.0)), gEnc) : 1.0;
+      color = mix(color, foamShade, blanco * encA * 0.85 * uFoamOpacity);
+    }
     float mota = smoothstep(0.93, 0.995, ruidoEspuma(vXZ * 14.0 + vec2(uTiempoRacha * 0.4, 0.0)))
                * a * (1.0 - smoothstep(10.0, 40.0, vDist));
     color += luzA * mota * 0.35;
@@ -3765,6 +3822,7 @@ const simEspuma = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentSh
               uDesplaza: simPrep.uniforms.uDesplaza, uDeriva: { value: new THREE.Vector2() },
               uTau: { value: 18 }, uVelBarco: { value: 0 },
               uVelOla: { value: null }, uCorr: { value: null }, uVelBoyaE: { value: new THREE.Vector2() },
+              uImpactoBoya: { value: 0 },
               uBarcoInvPrev: { value: new THREE.Matrix4() }, uBoyaB: { value: new THREE.Vector4() } } });
 const simFFT = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: BUTTERFLY_FRAG,
   uniforms: { uButterfly: { value: butterflyTexture(SIM_N) }, uSrc: { value: null },
@@ -3814,6 +3872,9 @@ function pasoCorriente(di, dj){
   sc.boyaXZ.set(b.x, b.z);
   uA.uTiempo.value += SIM_DT;
   simEspuma.uniforms.uVelBoyaE.value.copy(uA.uVelBoya.value);
+  // El impacto entra una sola vez, en el primer paso tras el golpe.
+  simEspuma.uniforms.uImpactoBoya.value = boya.userData.impacto || 0;
+  boya.userData.impacto = 0;
   sc.ic = 1 - sc.ic; blit(corrAdv, sc.corr[sc.ic]);
   corrRot.uniforms.uCorr.value = sc.corr[sc.ic].texture; blit(corrRot, sc.rot);
   corrConf.uniforms.uCorr.value = sc.corr[sc.ic].texture; corrConf.uniforms.uRot.value = sc.rot.texture;
@@ -4194,17 +4255,34 @@ function actualizaBoya(dt){
   posaFlotador(boya, boyaEstado.x, boyaEstado.z, 0, 1, 1.2, dt);   // inclinación y agitación
   const hl = (P.interaccion && boya.userData.hLocal) || [0];
   const hC = muestreaAltura(boyaEstado.x, boyaEstado.z, true) + hl[0];
+  // Velocidad vertical del agua en la boya: la amortiguación actúa sobre el movimiento
+  // RELATIVO al agua (arrastre y radiación), no sobre el absoluto. Frenar el absoluto
+  // la hacía ir detrás de la ola: en el Temporal se separaba del agua 0.95 m RMS (hasta
+  // 4.7 m, con 0.6 m de radio), saltaba fuera o se hundía entera, y ese bombeo radiaba
+  // anillos concéntricos que en un mar así no existen: una boya pequeña sigue la ola.
+  // Un salto de más de 1 m entre fotogramas no es una ola (la más rápida sube ~πH/T,
+  // unos 4 m/s): es un cambio de preajuste o de semilla. Se recoloca la boya en el
+  // agua en vez de lanzarla por los aires.
+  const dh = boya.userData.hAgua !== undefined ? hC - boya.userData.hAgua : 0;
+  const salto = Math.abs(dh) > 1.0;
+  const vAgua = (dt > 0 && !salto) ? Math.max(-6, Math.min(6, dh / dt)) : 0;
   boya.userData.hAgua = hC;
   if (dt <= 0){ boya.position.y = y0; return; }
+  if (salto){ boya.position.y = hC; boyaEstado.vy = 0; return; }
   // Flotabilidad: equilibrio con el origen de la boya en la superficie; fuera del
   // agua, caída libre. Amortiguación solo sumergida. Semi-implícito, estable a dt 0.08.
   const hunde = hC - y0;
   // Entrada rápida en el agua: corona de salpicadura proporcional a la velocidad.
   const tocaba = boya.userData.tocaAgua;
   boya.userData.tocaAgua = hunde > -0.35;
-  if (!tocaba && boya.userData.tocaAgua && boyaEstado.vy < -1.5)
+  if (!tocaba && boya.userData.tocaAgua && boyaEstado.vy < -1.5){
     salpica(boyaEstado.x, hC, boyaEstado.z, -boyaEstado.vy, 0.6);
-  const a = 9.81 * Math.min(Math.max(hunde / 0.4, -1), 3) - (hunde > -0.3 ? 3.5 * boyaEstado.vy : 0);
+    boya.userData.impacto = -boyaEstado.vy;   // lo recoge el siguiente paso de espuma
+  }
+  // Amortiguación 7 (ζ ≈ 0.7): la radiación de ondas frena mucho la oscilación
+  // vertical de un flotador pequeño. Con 3.5 (ζ ≈ 0.35) rebotaba sobre cada ola y ese
+  // bombeo abría en la simulación local un cráter de ~3 m alrededor de la boya.
+  const a = 9.81 * Math.min(Math.max(hunde / 0.4, -1), 3) - (hunde > -0.3 ? 7.0 * (boyaEstado.vy - vAgua) : 0);
   boyaEstado.vy += a * dt;
   boya.position.y = y0 + boyaEstado.vy * dt;
 }
@@ -4257,6 +4335,29 @@ uniform sampler2D uSimQ, uSimQPrev;
 uniform float uSimMezcla;
 uniform vec4 uSimZona;
 uniform vec2 uPuntos[16];
+// Oleaje global en el mismo punto: si la cresta que llega está rompiendo (jacobiano
+// por debajo del umbral) y cuánta espuma trae. Con eso la CPU sabe cuándo una
+// cabrilla golpea el barco o la boya (rociones y espuma de contacto).
+uniform sampler2D uNorm0, uNorm1, uNorm2;
+uniform sampler2D uDisp0, uDisp1, uDisp2;
+uniform vec4 uSizes;
+uniform vec3 uFoamMix, uWeights;
+vec3 despl(vec2 p){
+  vec3 d = textureLod(uDisp0, p / uSizes.x, 0.0).xyz * uWeights.x;
+  if (uSizes.w > 1.5) d += textureLod(uDisp1, p / uSizes.y, 0.0).xyz * uWeights.y;
+  if (uSizes.w > 2.5) d += textureLod(uDisp2, p / uSizes.z, 0.0).xyz * uWeights.z;
+  return d;
+}
+// Altura del agua que se VE en xz: la malla desplaza cada punto p a p + D(p), así que
+// hay que encontrar el p que cae en xz (tres iteraciones de punto fijo bastan con el
+// choppiness de un temporal) y leer allí la altura. La de la CPU suma solo los modos
+// dominantes y sin desplazamiento horizontal: en mar picado difería decímetros o
+// metros, y la boya aparecía hundida o en el aire.
+float alturaVisible(vec2 xz){
+  vec2 p = xz;
+  for (int k = 0; k < 3; k++) p = xz - despl(p).xz;
+  return despl(p).y;
+}
 void main(){
   int i = int(floor(gl_FragCoord.x));
   vec2 xz = uPuntos[i];
@@ -4264,7 +4365,12 @@ void main(){
   vec2 e = min(uvs, 1.0 - uvs);
   float enZona = uSimZona.w > 0.5 ? smoothstep(0.02, 0.12, min(e.x, e.y)) : 0.0;
   float h = enZona > 0.0 ? mix(texture2D(uSimQPrev, uvs).r, texture2D(uSimQ, uvs).r, uSimMezcla) * enZona : 0.0;
-  gl_FragColor = vec4(h, 0.0, 0.0, 1.0);
+  vec4 n0 = textureLod(uNorm0, xz / uSizes.x, 0.0);
+  float esp = n0.z * uFoamMix.x, j = n0.w;
+  if (uSizes.w > 1.5){ vec4 n1 = textureLod(uNorm1, xz / uSizes.y, 0.0); esp += n1.z * uFoamMix.y; j = min(j, n1.w); }
+  if (uSizes.w > 2.5 && uFoamMix.z > 0.05){ vec4 n2 = textureLod(uNorm2, xz / uSizes.z, 0.0); esp += n2.z * uFoamMix.z; j = min(j, n2.w); }
+  float hv = (i == 0 || i == 5) ? alturaVisible(xz) : 0.0;
+  gl_FragColor = vec4(h, esp, j, hv);
 }
 `;
 const muestreo = {
@@ -4273,8 +4379,13 @@ const muestreo = {
   mat: new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: MUESTREO_FRAG,
         uniforms: { uSimQ: waterUniforms.uSimQ, uSimQPrev: waterUniforms.uSimQPrev,
                     uSimMezcla: waterUniforms.uSimMezcla, uSimZona: waterUniforms.uSimZona,
+                    uNorm0: waterUniforms.uNorm0, uNorm1: waterUniforms.uNorm1, uNorm2: waterUniforms.uNorm2,
+                    uSizes: waterUniforms.uSizes, uFoamMix: waterUniforms.uFoamMix,
+                    uDisp0: waterUniforms.uDisp0, uDisp1: waterUniforms.uDisp1, uDisp2: waterUniforms.uDisp2,
+                    uWeights: waterUniforms.uWeights,
                     uPuntos: { value: Array.from({ length: 16 }, () => new THREE.Vector2()) } } }),
-  pbo: null, fence: null, datos: new Float32Array(64)
+  pbo: null, fence: null, datos: new Float32Array(64),
+  hCpu: [0, 0]   // altura de la CPU en los centros de barco y boya al pedir la lectura
 };
 function muestreaOlasLocales(){
   const glc = renderer.getContext();
@@ -4287,8 +4398,25 @@ function muestreaOlasLocales(){
     glc.getBufferSubData(glc.PIXEL_PACK_BUFFER, 0, muestreo.datos);
     glc.bindBuffer(glc.PIXEL_PACK_BUFFER, null);
     const v = k => muestreo.datos[k * 4];
-    barco.userData.hLocal = [(v(3) + v(4)) * 0.5, v(1), v(2), v(3), v(4)];
-    boya.userData.hLocal = [(v(6) + v(7) + v(8) + v(9)) * 0.25, v(6), v(7), v(8), v(9)];
+    // Corrección de la altura de la CPU a la que se ve (canal a, ver alturaVisible),
+    // sumada a todos los puntos del objeto. Acotada: un salto mayor es un cambio de
+    // preajuste a medio leer, no una ola.
+    const corr = k => Math.max(-3, Math.min(3, muestreo.datos[(k === 0 ? 0 : 5) * 4 + 3] - muestreo.hCpu[k]));
+    const cB = corr(0), cO = corr(1);
+    barco.userData.hLocal = [(v(3) + v(4)) * 0.5 + cB, v(1) + cB, v(2) + cB, v(3) + cB, v(4) + cB];
+    boya.userData.hLocal = [(v(6) + v(7) + v(8) + v(9)) * 0.25 + cO, v(6) + cO, v(7) + cO, v(8) + cO, v(9) + cO];
+    // Rompiente en el objeto: lo que más baja el jacobiano del umbral entre sus puntos,
+    // y el punto donde pasa (la banda por la que entra el golpe).
+    const rompe = (desde, hasta) => {
+      let m = 0, k0 = desde;
+      for (let k = desde; k <= hasta; k++){
+        const r = (P.umbralJacobiano - muestreo.datos[k * 4 + 2]) / 0.3;
+        if (r > m){ m = r; k0 = k; }
+      }
+      return { fuerza: Math.min(m, 1.5), punto: k0 };
+    };
+    barco.userData.rompiente = rompe(1, 4);
+    boya.userData.rompiente = rompe(6, 9);
   }
   if (!P.interaccion || waterUniforms.uSimZona.value.w < 0.5 || !waterUniforms.uSimQ.value) return;
   // 2. Puntos de este fotograma. Barco: proa y popa fuera del casco y los dos costados
@@ -4299,10 +4427,14 @@ function muestreaOlasLocales(){
   const [mProa, mPopa, mLado] = tipoBarco.muestreo;
   pt[1].set(bx + hx * mProa, bz + hz * mProa); pt[2].set(bx - hx * mPopa, bz - hz * mPopa);
   pt[3].set(bx - hz * mLado, bz + hx * mLado); pt[4].set(bx + hz * mLado, bz - hx * mLado);
-  // Boya: anillo a 1.2 m (su radio es 0.6).
+  // Boya: anillo a 2 m (su radio es 0.6). A 1.2 m el punto caía dentro del hundimiento
+  // que la propia boya deja en la simulación (la huella se ensancha ~1 m por la
+  // rejilla de 0.5 m): se hundía en su cráter y lo hacía más hondo.
   const ox = boyaEstado.x, oz = boyaEstado.z;
   pt[5].set(ox, oz);
-  pt[6].set(ox, oz + 1.2); pt[7].set(ox, oz - 1.2); pt[8].set(ox - 1.2, oz); pt[9].set(ox + 1.2, oz);
+  pt[6].set(ox, oz + 2); pt[7].set(ox, oz - 2); pt[8].set(ox - 2, oz); pt[9].set(ox + 2, oz);
+  muestreo.hCpu[0] = alturaOleajeCPU(bx, bz);
+  muestreo.hCpu[1] = alturaOleajeCPU(ox, oz);
   blit(muestreo.mat, muestreo.rt);
   if (!muestreo.pbo){
     muestreo.pbo = glc.createBuffer();
@@ -4374,6 +4506,35 @@ function lanzaGota(x, y, z, vx, vy, vz, tam){
   gotas.pos.set([x, y, z], i * 3); gotas.vel.set([vx, vy, vz], i * 3);
   gotas.vida[i] = 1; gotas.suelo[i] = y - 0.05; gotas.tam[i] = tam;
 }
+/* Golpe de cabrilla: cuando la cresta que llega al objeto está rompiendo (lectura de
+   la GPU en muestreaOlasLocales) revienta contra él en rociones que el viento se
+   lleva, y la línea de flotación se llena de espuma (agitación). Salen del costado
+   por el que entra la ola, más altos cuanto más fuerte rompe y más duro sopla: en
+   un temporal el golpe en la amura de un 12 m sube varios metros (v ≈ √(2gh)). */
+function golpeOla(obj, iCentro, escala, dt){
+  const u = obj.userData, r = u.rompiente;
+  // Por encima de 0.25: el pliegue justo bajo el umbral genera espuma fina, no un golpe.
+  if (!r || r.fuerza <= 0.25){ u.acumGolpe = 0; return; }
+  u.agit = Math.max(u.agit || 0, Math.min(0.6, r.fuerza * 0.6));
+  const pt = muestreo.mat.uniforms.uPuntos.value, c = pt[iCentro], q = pt[r.punto];
+  let nx = q.x - c.x, nz = q.y - c.y;
+  const nl = Math.hypot(nx, nz) || 1; nx /= nl; nz /= nl;
+  const hx = c.x + nx * nl * 0.7, hz = c.y + nz * nl * 0.7;
+  const U = P.velocidadViento, rv = P.direccionViento * PI / 180;
+  const wx = Math.cos(rv), wz = Math.sin(rv);
+  const fuerte = 0.6 + 0.6 * _sstep(10, 25, U);
+  u.acumGolpe = (u.acumGolpe || 0) + dt * Math.min(r.fuerza, 1) * 90 * escala * fuerte;
+  if (u.acumGolpe < 1) return;
+  const y = muestreaAltura(hx, hz, true);
+  while (u.acumGolpe >= 1){
+    u.acumGolpe -= 1;
+    const vv = (3 + 6 * Math.random()) * Math.min(r.fuerza, 1) * fuerte * Math.sqrt(escala);
+    const vh = U * (0.15 + 0.25 * Math.random()), vo = 1.5 * Math.random();
+    lanzaGota(hx + (Math.random() - 0.5) * 1.2 * escala, y + 0.1, hz + (Math.random() - 0.5) * 1.2 * escala,
+              wx * vh + nx * vo, vv, wz * vh + nz * vo, 0.02 + 0.045 * Math.random());
+  }
+  gotasGeo.attributes.aTam.needsUpdate = true;
+}
 // Corona: gotas desde el borde, hacia fuera y arriba, repartidas en círculo.
 function salpica(x, y, z, v, r){
   const n = Math.min(Math.round(v * 45), 260);
@@ -4403,6 +4564,10 @@ function actualizaGotas(dt){
                 0.015 + 0.03 * Math.random());
     }
     gotasGeo.attributes.aTam.needsUpdate = true;
+  }
+  if (P.flotadores){
+    golpeOla(barco, 0, 1.0, dt);
+    golpeOla(boya, 5, 0.35, dt);
   }
   const arrastre = Math.exp(-dt * 0.6);
   for (let i = 0; i < GOTAS_N; i++){

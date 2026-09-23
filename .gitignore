@@ -1,3 +1,5 @@
 .DS_Store
 arnes/node_modules/
 respaldos/
+velero/node_modules/
+velero/dist/

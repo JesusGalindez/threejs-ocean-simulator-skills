@@ -11,7 +11,11 @@ window.__leeSim = () => {
 };
 window.__xz2ij = (x, z) => [Math.round((x - simLocal.oi*SIM_DX) / SIM_DX - 0.5), Math.round((z - simLocal.oj*SIM_DX) / SIM_DX - 0.5)];
 window.__reinicia = () => { controls.target.set(0, 0, -30); simLocal.iniciada = false; simLocal.boyaIni = false; pasoSimLocal(0); };
+// Las pruebas físicas se calibraron con la lancha; la velocidad que ve la simulación
+// es la del estado del barco, que aquí sigue a P.velBarco.
+ponBarco('lancha');
 window.__ponBarco = (x, z, hx, hz) => {
+  estadoBarco.vel = P.velBarco;
   barco.position.set(x, 0, z); barco.rotation.set(0, Math.atan2(hx, hz), 0); barco.updateMatrixWorld(true);
   barco.userData.hPrev = 0;   // sin hundimiento dinámico: el barco de la prueba va a y = 0
   waterUniforms.uBarcoInv.value.copy(barco.matrixWorld).invert();

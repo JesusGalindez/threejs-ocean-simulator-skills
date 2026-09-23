@@ -60,6 +60,14 @@ node bateria.mjs                                 # batería §5.3 completa
   misma versión varían ±40 %: para coste fino, medir `sim.update` en bucle con una
   lectura de 1 téxel de por medio (ms por paso de simulación), alternando versiones.
 
+- `incrusta-velero.mjs` — empaqueta el velero (`velero/src/boat/Boat.ts`, TypeScript)
+  con esbuild y lo mete en el HTML entre `/* VELERO:INICIO */` y `/* VELERO:FIN */`,
+  con three y sus addons como externos (usa la versión del importmap). El velero se
+  edita en `velero/src` y se regenera con `node arnes/incrusta-velero.mjs`; el bloque
+  del HTML no se toca a mano. Requiere `npm install` en `velero/` (trae esbuild con Vite).
+- `mide-fluido.sh` pone la lancha (`ponBarco('lancha')`) antes de medir: las pruebas
+  físicas de Kelvin, ola a 20 m y transversales se calibraron con ella.
+
 ## Notas
 
 - Las copias y capturas van a `/tmp` (efímeras). Puertos usados: 8901–8928.

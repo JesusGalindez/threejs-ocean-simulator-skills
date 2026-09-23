@@ -204,6 +204,7 @@ const P = {
   nubesCirros: 0.30,
   nubesMedias: 0.25,   // altocúmulos
   nubesTamano: 1.0,    // tamaño de los cúmulos
+  nubesEstrato: 0.0,   // capa de estratocúmulos
   nubesDesarrollo: 0.0, // 0 = cúmulos bajos, 1 = torres
   tipoCielo: 'Personalizado',
   region: 'Templada',
@@ -888,6 +889,31 @@ float cumulo(vec3 p, out float alto, out float capa){
   }
   return d;
 }
+/* Estratocúmulos: una capa de rollos con base plana a la altura de los cúmulos y 300-600 m
+   de espesor. En planta son celdas de Worley estiradas a lo largo del viento (rollos de
+   1-2 km) que se tocan y dejan huecos; la cima sube y baja con el mismo Worley, que da
+   los bultos. Antes un cielo de estratocúmulos era solo cúmulos aplastados sueltos. */
+uniform float uEstrato;   // 0 = sin capa, 1 = capa casi cerrada
+const float ESPESOR_ESTRATO = 480.0;
+float estrato(vec3 p){
+  if (uEstrato <= 0.001 || p.y < 0.0 || p.y > ESPESOR_ESTRATO) return 0.0;
+  vec2 w = uVientoNubes;
+  vec2 q = vec2(dot(p.xz, w) / 1.9, dot(p.xz, vec2(-w.y, w.x))) / 6000.0;
+  vec2 c = texture(uWorley, vec3(q, 0.61)).rg;
+  // Worley sin invertir (distancia al punto): bajo junto a cada punto (huecos) y alto
+  // entre ellos, así la capa es continua con agujeros. El invertido daba bolas sueltas,
+  // que es justo lo que no es un estratocúmulo. Más cerrado con uEstrato.
+  float v = 1.0 - c.r;   // 0.05-0.65
+  // Umbrales sobre la distribución medida de v (mediana 0.52, percentiles 25/75 en
+  // 0.44/0.60): con uEstrato 0.8 cubre ~65 %, con 1 ~85 %, con 0.3 ~25 %.
+  float cub = smoothstep(mix(0.64, 0.41, uEstrato), mix(0.69, 0.46, uEstrato), v);
+  if (cub <= 0.0) return 0.0;
+  float tope = ESPESOR_ESTRATO * (0.45 + 0.55 * cub) * (0.8 + 0.4 * c.g);
+  // Densidad desigual por dentro (el Worley fino): los rollos tienen partes más
+  // espesas y más finas, que es lo que da relieve a la cara de abajo.
+  return cub * (0.55 + 0.45 * c.g) * smoothstep(0.0, 25.0, p.y) * (1.0 - smoothstep(tope * 0.6, tope, p.y));
+}
+
 // Espesor vertical (m) de la columna de cúmulo en xz, para el mapa de sombra del mar.
 float columnaCumulo(vec2 xz){
   float alto;
@@ -1011,8 +1037,11 @@ vec4 skyFull(vec3 dir){
     // Densidad del cúmulo: su valor normalizado (0 en el borde, 1 en el centro) con una
     // subida rápida para que la nube tenga cuerpo.
     f = max(f, clamp(dc * 1.3, 0.0, 1.0));
+    float fe = estrato(pc) * lejos;
+    f = max(f, fe);
     if (f <= 0.002) continue;
-    float hRel = dc > 0.0 ? (h - h0) / max(alto, 1.0) : hn;
+    float hRel = dc > 0.0 ? (h - h0) / max(alto, 1.0)
+               : (fe > 0.0 ? (h - h0) / ESPESOR_ESTRATO : hn);
     // Erosión en coliflor: dos octavas de ruido de crestas (300 m y 140 m) que se comen
     // el borde de la columna y dejan bultos redondos. Más arriba que abajo: la base
     // queda plana y la cima abullonada, como un cúmulo. Antes era un ruido de valor de
@@ -1050,6 +1079,10 @@ vec4 skyFull(vec3 dir){
     // otra rejilla se pierde, a cambio de no duplicar el coste de la luz.
     float o1 = pc.y + sun.y * 180.0 > 0.0 ? clamp(cumuloCapa(pc + sun * 180.0, capa, a1) * 3.0, 0.0, 1.0) : 0.0;
     float o2 = pc.y + sun.y * 600.0 > 0.0 ? clamp(cumuloCapa(pc + sun * 600.0, capa, a2) * 3.0, 0.0, 1.0) : 0.0;
+    if (uEstrato > 0.001){
+      o1 = max(o1, estrato(pc + sun * 180.0));
+      o2 = max(o2, estrato(pc + sun * 600.0));
+    }
     if (manto > 0.0){
       vec2 s1 = xz + sun.xz * 180.0, s2 = xz + sun.xz * 600.0;
       float hs1 = (hn * grosor + sun.y * 180.0) / grosor, hs2 = (hn * grosor + sun.y * 600.0) / grosor;
@@ -3094,7 +3127,9 @@ void main(){
   // columna ≈ 0.8·cima). Con sol bajo el rayo la atraviesa de canto: más camino.
   // Columna: la del cúmulo que haya encima (columnaCumulo) y, con cielo muy cubierto, la
   // del manto continuo (la cima de formaNube, con la capa del doble).
-  float columna = columnaCumulo(cruce + uCloudDrift * (max(uCloudScale, 0.05) / 0.0007));
+  vec2 pcS = cruce + uCloudDrift * (max(uCloudScale, 0.05) / 0.0007);
+  float columna = columnaCumulo(pcS);
+  if (uEstrato > 0.001) columna = max(columna, estrato(vec3(pcS.x, 120.0, pcS.y)) * ESPESOR_ESTRATO * 0.8);
   float manto = smoothstep(0.5, 0.8, uCloudCover);
   if (manto > 0.0){
     float b = coberturaNube(cruce);
@@ -3580,6 +3615,7 @@ const skyPhys = {
   uVientoNubes: { value: new THREE.Vector2(1, 0) },
   uNubesMedias: { value: 0 },
   uNubesTam:    { value: 1 },
+  uEstrato:     { value: 0 },
   uNubesDes:    { value: 0 },
   uSunDir:      uSunRef,
   uCloudCover:  { value: P.nubesCobertura },
@@ -5472,6 +5508,7 @@ function syncUniforms(){
   skyPhys.uMieG.value = P.mieG;
   skyPhys.uCloudCover.value = P.nubesCobertura;
   skyPhys.uNubesTam.value = P.nubesTamano;
+  skyPhys.uEstrato.value = P.nubesEstrato;
   skyPhys.uNubesDes.value = P.nubesDesarrollo;
   skyPhys.uNubesMedias.value = P.nubesMedias;
   skyPhys.uVientoNubes.value.set(Math.cos(P.direccionViento * PI / 180), Math.sin(P.direccionViento * PI / 180));
@@ -5503,15 +5540,15 @@ syncUniforms();
    del preajuste. "Personalizado" no cambia nada. */
 const TIPOS_CIELO = {
   'Personalizado': null,
-  'Despejado':            { nubesCobertura: 0.0,  nubesCirros: 0.12, nubesMedias: 0.0,  nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0 },
-  'Cúmulos de buen tiempo': { nubesCobertura: 0.26, nubesCirros: 0.2, nubesMedias: 0.0, nubesTamano: 1.0, nubesDesarrollo: 0.05, nubesEspesor: 900,  nubesDensidad: 1.0 },
-  'Cúmulos grandes':      { nubesCobertura: 0.34, nubesCirros: 0.15, nubesMedias: 0.1,  nubesTamano: 1.8, nubesDesarrollo: 0.45, nubesEspesor: 1600, nubesDensidad: 1.1 },
-  'Torres de cúmulo':     { nubesCobertura: 0.3,  nubesCirros: 0.25, nubesMedias: 0.0,  nubesTamano: 2.2, nubesDesarrollo: 0.9,  nubesEspesor: 2800, nubesDensidad: 1.2 },
-  'Campo de cúmulos':     { nubesCobertura: 0.42, nubesCirros: 0.1,  nubesMedias: 0.15, nubesTamano: 1.3, nubesDesarrollo: 0.3,  nubesEspesor: 1300, nubesDensidad: 1.1 },
-  'Cielo aborregado':     { nubesCobertura: 0.12, nubesCirros: 0.3,  nubesMedias: 0.95, nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0 },
-  'Estratocúmulos':       { nubesCobertura: 0.52, nubesCirros: 0.0,  nubesMedias: 0.2,  nubesTamano: 1.5, nubesDesarrollo: 0.0,  nubesEspesor: 800,  nubesDensidad: 1.2 },
-  'Cubierto':             { nubesCobertura: 0.82, nubesCirros: 0.0,  nubesMedias: 0.0,  nubesTamano: 1.0, nubesDesarrollo: 0.0,  nubesEspesor: 1400, nubesDensidad: 1.4 },
-  'Cirros altos':         { nubesCobertura: 0.05, nubesCirros: 0.9,  nubesMedias: 0.1,  nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0 },
+  'Despejado':            { nubesCobertura: 0.0,  nubesCirros: 0.12, nubesMedias: 0.0,  nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0, nubesEstrato: 0 },
+  'Cúmulos de buen tiempo': { nubesCobertura: 0.26, nubesCirros: 0.2, nubesMedias: 0.0, nubesTamano: 1.0, nubesDesarrollo: 0.05, nubesEspesor: 900,  nubesDensidad: 1.0, nubesEstrato: 0 },
+  'Cúmulos grandes':      { nubesCobertura: 0.34, nubesCirros: 0.15, nubesMedias: 0.1,  nubesTamano: 1.8, nubesDesarrollo: 0.45, nubesEspesor: 1600, nubesDensidad: 1.1, nubesEstrato: 0 },
+  'Torres de cúmulo':     { nubesCobertura: 0.3,  nubesCirros: 0.25, nubesMedias: 0.0,  nubesTamano: 2.2, nubesDesarrollo: 0.9,  nubesEspesor: 2800, nubesDensidad: 1.2, nubesEstrato: 0 },
+  'Campo de cúmulos':     { nubesCobertura: 0.42, nubesCirros: 0.1,  nubesMedias: 0.15, nubesTamano: 1.3, nubesDesarrollo: 0.3,  nubesEspesor: 1300, nubesDensidad: 1.1, nubesEstrato: 0 },
+  'Cielo aborregado':     { nubesCobertura: 0.12, nubesCirros: 0.3,  nubesMedias: 0.95, nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0, nubesEstrato: 0 },
+  'Estratocúmulos':       { nubesCobertura: 0.22, nubesCirros: 0.0,  nubesMedias: 0.1,  nubesTamano: 1.2, nubesDesarrollo: 0.0,  nubesEspesor: 800,  nubesDensidad: 1.1, nubesEstrato: 0.8 },
+  'Cubierto':             { nubesCobertura: 0.82, nubesCirros: 0.0,  nubesMedias: 0.0,  nubesTamano: 1.0, nubesDesarrollo: 0.0,  nubesEspesor: 1400, nubesDensidad: 1.4, nubesEstrato: 0 },
+  'Cirros altos':         { nubesCobertura: 0.05, nubesCirros: 0.9,  nubesMedias: 0.1,  nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0, nubesEstrato: 0 },
 };
 /* Región: la latitud cambia la altura a la que condensan los cúmulos (bajo en los
    alisios del trópico, ~600-800 m), cuánto crecen (más convección con mar caliente), la
@@ -5592,6 +5629,7 @@ gClouds.add(P, 'region', Object.keys(REGIONES)).name('región').onChange(aplicaC
 gClouds.add(P, 'nubesCobertura', 0, 1, 0.01).name('cobertura');
 gClouds.add(P, 'nubesTamano', 0.5, 2.5, 0.05).name('tamaño de los cúmulos');
 gClouds.add(P, 'nubesDesarrollo', 0, 1, 0.01).name('desarrollo vertical');
+gClouds.add(P, 'nubesEstrato', 0, 1, 0.01).name('estratocúmulos');
 gClouds.add(P, 'nubesDensidad', 0, 1.5, 0.01).name('densidad');
 gClouds.add(P, 'nubesEscala', 0.2, 4, 0.05).name('escala');
 gClouds.add(P, 'nubesAltura', 400, 6000, 50).name('altura (m)');
@@ -5693,7 +5731,7 @@ const PRESETS = {
                          nubesCobertura:0.44, nubesDensidad:1.1, nubesCirros:0.20, nubesMedias:0.35, nubesEscala:0.9,
                          bloom:0.50, bloomUmbral:5.6, discoSolar:20 },
   'Temporal':          { lluvia:0.55, nubesEspesor:2600, rachas:0.3, velocidadViento:26, alineacion:2.2, escalaAltura:1.05, choppiness:1.75, corteEspuma:1.0,
-                         ganancia:1.7, disipacion:0.22, espumaDetalle:0.45, elevacionSol:7, turbidez:12,
+                         nubesEstrato:0.6, ganancia:1.7, disipacion:0.22, espumaDetalle:0.45, elevacionSol:7, turbidez:12,
                          rayleigh:1.2, rugosidad:0.15, exposicion:0.62,
                          colorProfundo:'#132630', colorDispersion:'#2c6b6a',
                           ruptura: 0.5,
@@ -5946,7 +5984,7 @@ function frame(){
   const sig = [P.turbidez, P.rayleigh, P.mie, P.mieG, P.elevacionSol, P.azimutSol,
                P.nubesCobertura, P.nubesDensidad, P.nubesAltura, P.nubesEscala,
                P.nubesCirros, P.nubesEspesor, P.noche, P.nubesMedias, P.direccionViento,
-               P.nubesTamano, P.nubesDesarrollo].join(',');
+               P.nubesTamano, P.nubesDesarrollo, P.nubesEstrato].join(',');
   // Las nubes derivan muy despacio. El horneado volumétrico es caro, así que mientras
   // solo derivan se rehornea una banda de filas por fotograma (el mapa entero cada
   // BANDAS_CIELO fotogramas); si cambia un parámetro se hornea entero de golpe.

@@ -878,95 +878,161 @@ float mangaCasco(float t){
 `;
 
 /* -------------------- Simulación local de interacción --------------------
-   Una rejilla de 512² sobre 200 m fija alrededor de la derrota del barco y la boya,
-   sumada al oleaje FFT. Dos cosas que la FFT no puede hacer, porque no sabe que hay
-   objetos:
-   · Ondas (canal r = altura, g = altura anterior): ecuación de onda amortiguada. Los
-     objetos empujan agua según el volumen que sumergen o dejan libre de un paso al
-     siguiente: la proa levanta, la popa hunde, la boya que cae abre anillos. La
-     velocidad de onda (3 m/s) es un compromiso: con el barco a 7 m/s el cono sale a
-     ~25°, cerca de los 19.5° de Kelvin, y los anillos de la boya se ven expandirse.
-   · Agua aireada (canal b): burbujas que deja la hélice, el casco al abrirse paso y las
-     ondas que rompen. Se difunde, deriva con el viento y se deshace en ~25 s. Es el
-     velo lechoso y translúcido de un rastro real, no la espuma blanca de una cresta. */
-const SIM_FRAG = CASCO_GLSL + /* glsl */`
-varying vec2 vUv;
-uniform sampler2D uPrev;
-uniform float uTexel, uDx, uDt, uC, uTau;
-uniform vec4  uZona;          // xy = esquina (m), z = tamaño (m)
-uniform mat4  uBarcoInv, uBarcoInvPrev;
-uniform vec4  uBoyaA, uBoyaB; // xyz centro ahora / antes, w = radio
-uniform vec2  uVelBarco;      // x = velocidad (m/s), y = activo (0/1)
-uniform vec2  uDeriva;        // deriva de la espuma en uv por paso
+   Ondas lineales de superficie libre resueltas en el espacio de Fourier, en una zona de
+   128 m (256², 0.5 m por téxel) que sigue a donde mira la cámara, sumadas al oleaje FFT.
 
-// Calado que ocupa el casco en este punto del agua (m), suave en el borde.
+   Ecuaciones (h = altura, φ = potencial de velocidad en la superficie, p = presión):
+     ∂h/∂t = K·φ        ∂φ/∂t = −g·h − p/ρ        K = |k|·tanh(|k|·D),  ω² = g·K
+   Con ψ = (K/ω)·φ y z = ĥ + i·ψ̂ cada modo cumple  ∂z/∂t = −iω·z − i·(K/ω)·P̂/ρ, y con
+   la presión de un objeto de calado d (p = ρ·g·d) la solución exacta de un paso es
+     ẑ' = (ẑ + D̂)·e^{−iωΔt} − D̂
+   Es la relación de dispersión real del agua para cualquier Δt: estable, sin paso
+   máximo, y sin la velocidad de onda fija de la ecuación de onda que había antes
+   (medido: aquella daba un cono de Mach de 30° a 4 m/s, por encima del máximo físico
+   de 19.47°, y anillos de un solo frente a velocidad constante). Con presión (modelo
+   de Havelock) el objeto no mete volumen a la fuerza ni se pone a cero nada dentro de
+   él: la estela de Kelvin, sus ondas transversales y los anillos con varias crestas
+   salen de la física.
+
+   Estado en real: rg = (h, ψ). Por la FFT no pasa h sino la desviación respecto al
+   equilibrio, h + d (misma solución exacta, sumando y restando d en espacio real): la
+   depresión estática del casco y su calado son números grandes que se cancelan, y
+   pasarlos por separado obliga a más precisión de la necesaria. Aun así los
+   intermedios no pueden ir en half-float: medido, la ola a 20 m del casco cae de 0.164 m
+   (float) a 0.058 m (half), porque la escritura en media precisión trunca y son ~960
+   truncados por segundo. Van en float de dos canales (h y ψ), la mitad de ancho de
+   banda que RGBA. Cada paso: preparar (desplazar la zona, sumar el calado) →
+   FFT → rotación espectral → FFT inversa → restar el calado y absorber en los bordes. La
+   transformada es la mariposa del oleaje (IDFT sin normalizar, F); la directa se
+   obtiene como F(conj(q)) = conj(FFT(q)). */
+const SIMLOC_GLSL = CASCO_GLSL + /* glsl */`
+uniform float uSimN, uSimL;
+uniform vec2  uSimOrigen;     // esquina de la zona (m)
+uniform mat4  uBarcoInv;
+uniform vec4  uBoyaA;         // centro (y relativa a la superficie) y radio
+uniform float uObjActivo;
+uniform float uCaladoBarco;   // calado efectivo (m): baja al planear
+
+// Calado del casco como huella de presión: parábola en la manga, afinada en los
+// extremos. Suave a propósito: una huella con escalón mete ruido hasta Nyquist.
 float caladoCasco(vec2 xz, mat4 inv){
   vec3 lp = (inv * vec4(xz.x, 0.0, xz.y, 1.0)).xyz;
   float t = (lp.z + 2.3) / 5.5;
-  if (t <= 0.0 || t >= 1.0) return 0.0;
-  float w = mangaCasco(t) * 0.8;
-  return 0.45 * (1.0 - smoothstep(w - 0.3, w + 0.2, abs(lp.x)));
+  if (t < -0.1 || t > 1.1) return 0.0;
+  float w = mangaCasco(clamp(t, 0.0, 1.0)) + 0.15;
+  float lat = max(1.0 - (lp.x / w) * (lp.x / w), 0.0);
+  float lon = smoothstep(-0.08, 0.10, t) * (1.0 - smoothstep(0.78, 1.04, t));
+  return uCaladoBarco * lat * lon;
 }
-// Profundidad que ocupa la boya (esfera) en este punto.
+// Profundidad que ocupa la boya (esfera) bajo la superficie media.
 float caladoBoya(vec2 xz, vec4 b){
   float r2 = b.w * b.w - dot(xz - b.xz, xz - b.xz);
   if (r2 <= 0.0) return 0.0;
-  float semi = sqrt(r2);                        // semicuerda vertical en este punto
-  return clamp(min(0.0, b.y + semi) - (b.y - semi), 0.0, 2.0 * semi);  // parte bajo y=0
+  float semi = sqrt(r2);
+  return clamp(min(0.0, b.y + semi) - (b.y - semi), 0.0, 2.0 * semi);
 }
+vec2 xzTexel(vec2 ij){ return uSimOrigen + (ij + 0.5) * (uSimL / uSimN); }
+`;
 
+// Paso 1: estado desplazado a la zona nueva, más el calado, conjugado.
+const SIM_PREP_FRAG = SIMLOC_GLSL + /* glsl */`
+uniform sampler2D uQ;
+uniform vec2 uDesplaza;       // téxeles que se ha movido la zona
 void main(){
-  vec2 xz = uZona.xy + vUv * uZona.z;
-  vec4 c = texture2D(uPrev, vUv);
-  vec4 l = texture2D(uPrev, vUv - vec2(uTexel, 0.0)), r = texture2D(uPrev, vUv + vec2(uTexel, 0.0));
-  vec4 b = texture2D(uPrev, vUv - vec2(0.0, uTexel)), t = texture2D(uPrev, vUv + vec2(0.0, uTexel));
-  float lapH = (l.r + r.r + b.r + t.r - 4.0 * c.r);
-  float k = uC * uDt / uDx;
-  float h = (2.0 * c.r - c.g + k * k * lapH) * 0.994;
+  vec2 ij = floor(gl_FragCoord.xy);
+  vec2 src = ij + uDesplaza;
+  vec2 q = vec2(0.0);
+  if (all(greaterThanEqual(src, vec2(0.0))) && all(lessThan(src, vec2(uSimN))))
+    q = texture2D(uQ, (src + 0.5) / uSimN).rg;
+  vec2 xz = xzTexel(ij);
+  float d = uObjActivo > 0.5 ? caladoCasco(xz, uBarcoInv) + caladoBoya(xz, uBoyaA) : 0.0;
+  gl_FragColor = vec4(q.x + d, -q.y, 0.0, 0.0);
+}
+`;
 
-  // Volumen desplazado por los objetos entre el paso anterior y este.
-  float antes = 0.0, ahora = 0.0, eBoya = 0.0;
-  if (uVelBarco.y > 0.5){
-    antes = caladoCasco(xz, uBarcoInvPrev);
-    ahora = caladoCasco(xz, uBarcoInv);
-    eBoya = caladoBoya(xz, uBoyaB) - caladoBoya(xz, uBoyaA);
-  }
-  float empuje = antes - ahora + eBoya;      // lo que deja libre sube, lo que ocupa baja
-  // Solo una fracción del volumen se convierte en onda (el resto es flujo alrededor del
-  // casco): con el volumen entero la ola de proa salía de metro y medio. La boya, que
-  // entra en vertical, empuja casi todo su volumen hacia afuera: anillos.
-  h += (antes - ahora) * 0.08 + eBoya * 0.35;
-  ahora += caladoBoya(xz, uBoyaA);
-  h = clamp(h, -1.2, 1.2);
-  // Dentro del objeto el agua no oscila: lo que hay es el casco.
-  h *= 1.0 - smoothstep(0.05, 0.3, ahora);
+// Paso 3: rotación exacta de cada modo con la presión de los objetos.
+const SIM_ESPECTRO_FRAG = COMMON + /* glsl */`
+uniform sampler2D uA;
+uniform float uSimN, uSimL, uDt, uProf;
+void main(){
+  vec2 m = floor(gl_FragCoord.xy);
+  vec2 mp = m - uSimN * step(uSimN * 0.5, m);          // frecuencia con signo
+  vec2 k = mp * (2.0 * PI / uSimL);
+  float kl = length(k);
+  float K = kl * tanh(min(kl * uProf, 20.0));
+  float w = sqrt(G * K);
+  vec4 A = texture2D(uA, (m + 0.5) / uSimN);
+  vec2 z0 = vec2(A.x, -A.y);                           // FFT((h + d) + iψ)
+  // Amortiguación: la viscosa del agua es despreciable a estas escalas (días para
+  // λ = 10 m); lo único que se amortigua es el borde de la rejilla (hiperviscosidad
+  // en Nyquist) y un 2 %/s de fondo para que la energía no se acumule sin fin.
+  float kN = PI * uSimN / uSimL;
+  float amort = exp(-uDt * (0.02 + 60.0 * pow(kl / kN, 8.0)));
+  vec2 rot = vec2(cos(w * uDt), -sin(w * uDt));        // e^{−iωΔt}
+  vec2 zn = cmul(z0, rot) * amort;
+  gl_FragColor = vec4(zn, 0.0, 0.0);
+}
+`;
 
-  // Borde absorbente: sin esto los anillos rebotan en los límites de la zona.
-  vec2 e = min(vUv, 1.0 - vUv);
-  h *= smoothstep(0.0, 0.06, min(e.x, e.y));
+// Paso 5: normalización de la inversa y capa absorbente en los bordes (la transformada
+// es periódica: sin ella las ondas saldrían por un lado y entrarían por el otro).
+const SIM_CIERRE_FRAG = SIMLOC_GLSL + /* glsl */`
+uniform sampler2D uC;
+uniform float uDt;
+void main(){
+  vec2 uv = gl_FragCoord.xy / uSimN;
+  vec2 q = texture2D(uC, uv).rg / (uSimN * uSimN);
+  float d = uObjActivo > 0.5 ? caladoCasco(xzTexel(floor(gl_FragCoord.xy)), uBarcoInv)
+                             + caladoBoya(xzTexel(floor(gl_FragCoord.xy)), uBoyaA) : 0.0;
+  q.x -= d;
+  vec2 e = min(uv, 1.0 - uv);
+  float borde = 1.0 - smoothstep(0.0, 0.12, min(e.x, e.y));
+  q *= exp(-uDt * 7.0 * borde * borde);
+  gl_FragColor = vec4(q, 0.0, 1.0);
+}
+`;
 
-  // Agua aireada: deriva, difusión y decaimiento.
-  vec2 uvD = vUv - uDeriva;
-  float f = texture2D(uPrev, uvD).b;
-  float lapF = (l.b + r.b + b.b + t.b - 4.0 * c.b);
-  f += lapF * 0.03;
+/* Agua aireada: burbujas que deja la hélice, el casco al abrirse paso y las crestas
+   que rompen. Deriva con el viento, se difunde (D ≈ 0.25 m²/s) y se deshace en ~18 s.
+   Todo va por segundo simulado, no por fotograma. */
+const SIM_ESPUMA_FRAG = SIMLOC_GLSL + /* glsl */`
+uniform sampler2D uEsp, uQ;
+uniform vec2  uDesplaza, uDeriva;   // uDeriva en metros por paso
+uniform float uDt, uTau, uVelBarco;
+uniform mat4  uBarcoInvPrev;
+uniform vec4  uBoyaB;
+float lee(vec2 ij){
+  vec2 src = ij + uDesplaza;
+  if (any(lessThan(src, vec2(0.0))) || any(greaterThanEqual(src, vec2(uSimN)))) return 0.0;
+  return texture2D(uEsp, (src + 0.5 - uDeriva * (uSimN / uSimL)) / uSimN).r;
+}
+void main(){
+  vec2 ij = floor(gl_FragCoord.xy);
+  float dx = uSimL / uSimN;
+  float f = lee(ij);
+  float lap = lee(ij + vec2(1.0, 0.0)) + lee(ij - vec2(1.0, 0.0))
+            + lee(ij + vec2(0.0, 1.0)) + lee(ij - vec2(0.0, 1.0)) - 4.0 * f;
+  f += lap * 0.25 * uDt / (dx * dx);
   f *= exp(-uDt / uTau);
-  // Fuentes: el casco abriéndose paso (lo que empuja), la hélice detrás del espejo de
-  // popa y las ondas locales que rompen (pendiente alta).
-  f += abs(empuje) * 0.6;
-  if (uVelBarco.y > 0.5){
+  vec2 xz = xzTexel(ij);
+  if (uObjActivo > 0.5){
+    // El casco y la boya al moverse: el agua que desalojan o vuelven a ocupar.
+    float dAhora = caladoCasco(xz, uBarcoInv) + caladoBoya(xz, uBoyaA);
+    float dAntes = caladoCasco(xz, uBarcoInvPrev) + caladoBoya(xz, uBoyaB);
+    f += abs(dAhora - dAntes) * 0.5;
+    // Chorro de la hélice, detrás del espejo de popa.
     vec3 lp = (uBarcoInv * vec4(xz.x, 0.0, xz.y, 1.0)).xyz;
     float tras = -2.3 - lp.z;
     float chorro = step(0.0, tras) * (1.0 - smoothstep(0.0, 3.0, tras))
                  * (1.0 - smoothstep(0.3, 0.6 + tras * 0.1, abs(lp.x)));
-    f += chorro * uVelBarco.x * 0.5 * uDt;
+    f += chorro * uVelBarco * 0.5 * uDt;
   }
-  vec2 grad = vec2(r.r - l.r, t.r - b.r) / (2.0 * uDx);
-  // Crestas de la estela que rompen: las líneas finas y brillantes de los bordes de la V.
-  f += smoothstep(0.18, 0.40, length(grad)) * 0.012;
-  f = clamp(f, 0.0, 3.0);
-
-  gl_FragColor = vec4(h, c.r, f, 1.0);
+  // Crestas locales empinadas que rompen.
+  vec2 uv = (ij + 0.5) / uSimN, tx = vec2(1.0 / uSimN, 0.0);
+  vec2 grad = vec2(texture2D(uQ, uv + tx.xy).r - texture2D(uQ, uv - tx.xy).r,
+                   texture2D(uQ, uv + tx.yx).r - texture2D(uQ, uv - tx.yx).r) / (2.0 * dx);
+  f += smoothstep(0.35, 0.6, length(grad)) * 0.25 * uDt;
+  gl_FragColor = vec4(clamp(f, 0.0, 3.0), 0.0, 0.0, 1.0);
 }
 `;
 
@@ -1171,8 +1237,9 @@ uniform float uUmbralR;     // J por debajo del cual empieza el labio
 uniform vec4 uSizes;      // xyz = tamaño de parche, w = nº de cascadas
 uniform vec3 uWeights;
 uniform vec3 uMalla;   // x = N de la FFT, y = paso angular de la malla, z = nivel máximo
-uniform sampler2D uSim; // simulación local de interacción: r = altura, b = agua aireada
+uniform sampler2D uSimQ, uSimQPrev; // simulación local: r = altura (estado actual y anterior)
 uniform vec4 uSimZona;  // xy = esquina, z = tamaño (m), w = activa
+uniform float uSimMezcla; // interpolación entre los dos últimos pasos de la simulación
 uniform mat4 uInvVP;   // inversa de proyección·vista, para lanzar los vértices
 uniform float uRangoMax;
 
@@ -1297,18 +1364,25 @@ void main(){
     d.y  -= pliegue * uRuptura * 2.5;
   }
 
-  d.y += estelaKelvin(xz);
+  // Dentro de la zona simulada la estela es la de la simulación (física); la analítica
+  // solo queda fuera, con un fundido en la capa absorbente del borde.
+  float enZona = 0.0;
   if (uSimZona.w > 0.5){
     vec2 uvs = (xz - uSimZona.xy) / uSimZona.z;
-    if (all(greaterThan(uvs, vec2(0.0))) && all(lessThan(uvs, vec2(1.0))))
-      d.y += textureLod(uSim, uvs, 0.0).r;
+    vec2 e = min(uvs, 1.0 - uvs);
+    enZona = smoothstep(0.02, 0.12, min(e.x, e.y));
+    if (enZona > 0.0)
+      d.y += mix(textureLod(uSimQPrev, uvs, 0.0).r, textureLod(uSimQ, uvs, 0.0).r, uSimMezcla) * enZona;
   }
+  float analitica = 1.0 - enZona;
+  d.y += estelaKelvin(xz) * analitica;
   // Pendiente de la estela por diferencias finitas: el fragment la usa para
   // inclinar la normal; sin esto la estela no coge luz y no se ve.
-  {
+  vEstela = vec2(0.0);
+  if (analitica > 0.0){
     vec2 ex = vec2(1.5, 0.0), ez = vec2(0.0, 1.5);
     vEstela = vec2(estelaKelvin(xz + ex) - estelaKelvin(xz - ex),
-                   estelaKelvin(xz + ez) - estelaKelvin(xz - ez)) / 3.0;
+                   estelaKelvin(xz + ez) - estelaKelvin(xz - ez)) / 3.0 * analitica;
   }
 
   vWorld = wp + d;
@@ -1343,8 +1417,9 @@ uniform vec2  uDerivaRacha;  // desplazamiento acumulado del campo de rachas (m)
 uniform float uTiempoRacha;  // s, para que las manchas se formen y se deshagan
 uniform vec3  uSombra;       // xy = centro del mapa, z = radio en metros (el mapa va en BRUMA_GLSL)
 uniform float uLluvia;       // 0..1
-uniform sampler2D uSim;      // simulación local: r = altura, b = agua aireada
+uniform sampler2D uSimQ, uSimQPrev, uSimEsp;   // simulación local: altura y agua aireada
 uniform vec4  uSimZona;      // xy = esquina, z = tamaño (m), w = activa
+uniform float uSimMezcla;
 
 /* ------------------- Interacción con barco y boya -------------------
    uBarcoInv lleva el mundo al marco del casco (z hacia proa, y hacia arriba). La
@@ -1593,15 +1668,17 @@ void main(){
 
   slope *= uNormalStrength;
   // Ondas de la simulación local (barco, boya) y su agua aireada.
-  float aire = 0.0;
+  float aire = 0.0, enZona = 0.0;
   if (uSimZona.w > 0.5){
     vec2 uvs = (vXZ - uSimZona.xy) / uSimZona.z;
-    if (all(greaterThan(uvs, vec2(0.0))) && all(lessThan(uvs, vec2(1.0)))){
-      float tx = 1.0 / 512.0, dx = uSimZona.z / 512.0;
-      float hl = texture2D(uSim, uvs - vec2(tx, 0.0)).r, hr = texture2D(uSim, uvs + vec2(tx, 0.0)).r;
-      float hb = texture2D(uSim, uvs - vec2(0.0, tx)).r, ht = texture2D(uSim, uvs + vec2(0.0, tx)).r;
-      slope += vec2(hr - hl, ht - hb) / (2.0 * dx);
-      aire = texture2D(uSim, uvs).b;
+    vec2 e = min(uvs, 1.0 - uvs);
+    enZona = smoothstep(0.02, 0.12, min(e.x, e.y));
+    if (enZona > 0.0){
+      float tx = 1.0 / 256.0, dx = uSimZona.z / 256.0;
+      float hl = texture2D(uSimQ, uvs - vec2(tx, 0.0)).r, hr = texture2D(uSimQ, uvs + vec2(tx, 0.0)).r;
+      float hb = texture2D(uSimQ, uvs - vec2(0.0, tx)).r, ht = texture2D(uSimQ, uvs + vec2(0.0, tx)).r;
+      slope += vec2(hr - hl, ht - hb) / (2.0 * dx) * enZona;
+      aire = texture2D(uSimEsp, uvs).r * enZona;
     }
   }
   // Anillos de impacto de la lluvia. Solo cerca: más allá de ~35 m son subpíxel.
@@ -1840,7 +1917,7 @@ void main(){
   // saliera blanco pleno, un anillo de 40 m de ancho.
   // Con la simulación local activa el reguero del barco sale de ella (agua aireada que
   // el barco deja de verdad); el analítico queda para cuando está apagada.
-  float est = max(uSimZona.w > 0.5 ? 0.0 : espumaEstela(vXZ), espumaContacto(vWorld)) * grano;
+  float est = max(espumaEstela(vXZ) * (1.0 - enZona), espumaContacto(vWorld)) * grano;
   // Solo el agua batida por la hélice (los primeros metros) es espuma entera; el
   // resto del reguero es encaje que se abre.
   nucleo = max(nucleo, smoothstep(1.3, 1.6, est));
@@ -2541,7 +2618,8 @@ const waterUniforms = {
   uBarcoInv:{value:new THREE.Matrix4()}, uBoya:{value:new THREE.Vector4(20, 0.3, 5, 0.6)},
   uObjetos:{value:new THREE.Vector4()}, uReflObj:{value:null}, uReflRes:{value:new THREE.Vector2(1, 1)},
   uBruma:{value:new THREE.Vector4(0, 400, 0, 1900)}, uLluvia:{value:0},
-  uSim:{value:null}, uSimZona:{value:new THREE.Vector4(-100, -130, 200, 0)},
+  uSimQ:{value:null}, uSimQPrev:{value:null}, uSimEsp:{value:null}, uSimMezcla:{value:1},
+  uSimZona:{value:new THREE.Vector4(0, 0, 128, 0)},
   uDerivaEspuma:{value:new THREE.Vector2()},
   uFoamSoft:{value:P.suavidadEspuma},
   uFoamOpacity:{value:P.opacidadEspuma},
@@ -2681,7 +2759,7 @@ function estelaJS(x, z, bx, bz, dx, dz, vel, amp, rg){
 
 function muestreaAltura(x, z, conEstela){
   let h = alturaOleajeCPU(x, z);
-  if (conEstela === undefined || conEstela)
+  if ((conEstela === undefined || conEstela) && !P.interaccion)
     h += estelaJS(x, z, estadoBarco.x, estadoBarco.z, estadoBarco.dx, estadoBarco.dz,
                   estadoBarco.vel, P.flotadores ? P.intensidadEstela : 0, RADIO_BARCO);
   return h;
@@ -2804,65 +2882,139 @@ reflRT.texture.colorSpace = THREE.NoColorSpace;
 const _espejo = new THREE.Matrix4(), _plano = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
 const _clear = new THREE.Color();
 
-/* Simulación local de interacción (ver SIM_FRAG). Zona fija de 200 m que contiene la
-   derrota del barco (círculo de 55 m) y la boya. */
-const SIM_N = 512, SIM_ZONA = { x: -100, z: -130, tam: 200 };
-function nuevoSimRT(){
+/* Simulación local de interacción (ver SIMLOC_GLSL). Paso fijo de 1/30 s con
+   acumulador: el resultado no depende de los fps (antes, la misma caída de la boya
+   daba ondas 50 veces distintas a 50 y a 60 pasos/s). Al pintar se interpola entre los
+   dos últimos estados, así las ondas no avanzan a saltos de 30 Hz. */
+const SIM_N = 256, SIM_L = 128, SIM_DT = 1 / 30, SIM_DX = SIM_L / SIM_N, SIM_SALTO = 8;
+function nuevoSimRT(tipo, formato){
   return new THREE.WebGLRenderTarget(SIM_N, SIM_N, {
-    type: THREE.HalfFloatType, format: THREE.RGBAFormat,
+    type: tipo, format: formato || THREE.RGBAFormat,
     minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
     wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping,
     depthBuffer: false, stencilBuffer: false
   });
 }
-const simLocal = { rt: [nuevoSimRT(), nuevoSimRT()], i: 0, barcoPrev: new THREE.Matrix4(),
-                   boyaPrev: new THREE.Vector4(), iniciada: false };
-const simMat = new THREE.ShaderMaterial({
-  vertexShader: QUAD_VERT, fragmentShader: SIM_FRAG,
-  uniforms: {
-    uPrev: { value: null }, uTexel: { value: 1 / SIM_N }, uDx: { value: SIM_ZONA.tam / SIM_N },
-    uDt: { value: 1 / 60 }, uC: { value: 3.0 }, uTau: { value: 18 },
-    uZona: { value: new THREE.Vector4(SIM_ZONA.x, SIM_ZONA.z, SIM_ZONA.tam, 1) },
-    uBarcoInv: { value: new THREE.Matrix4() }, uBarcoInvPrev: { value: new THREE.Matrix4() },
-    uBoyaA: { value: new THREE.Vector4() }, uBoyaB: { value: new THREE.Vector4() },
-    uVelBarco: { value: new THREE.Vector2() }, uDeriva: { value: new THREE.Vector2() }
+const simLocal = {
+  q: [nuevoSimRT(RT_TYPE, THREE.RGFormat), nuevoSimRT(RT_TYPE, THREE.RGFormat)], iq: 0,
+  esp: [nuevoSimRT(THREE.HalfFloatType), nuevoSimRT(THREE.HalfFloatType)], ie: 0,
+  entrada: nuevoSimRT(RT_TYPE, THREE.RGFormat), espectro: nuevoSimRT(RT_TYPE, THREE.RGFormat),
+  salida: nuevoSimRT(RT_TYPE, THREE.RGFormat),
+  temps: [nuevoSimRT(RT_TYPE, THREE.RGFormat), nuevoSimRT(RT_TYPE, THREE.RGFormat)],
+  oi: 0, oj: 0, acc: 0, desplazo: false,
+  barcoPrev: new THREE.Matrix4(), boyaPrev: new THREE.Vector4(), iniciada: false
+};
+const simComun = {
+  uSimN: { value: SIM_N }, uSimL: { value: SIM_L }, uSimOrigen: { value: new THREE.Vector2() },
+  uBarcoInv: { value: new THREE.Matrix4() }, uBoyaA: { value: new THREE.Vector4() },
+  uObjActivo: { value: 1 }, uDt: { value: SIM_DT }, uCaladoBarco: { value: 0.45 }
+};
+const simPrep = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: SIM_PREP_FRAG,
+  uniforms: { ...simComun, uQ: { value: null }, uDesplaza: { value: new THREE.Vector2() } } });
+const simEspectro = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: SIM_ESPECTRO_FRAG,
+  uniforms: { uA: { value: null }, uSimN: simComun.uSimN, uSimL: simComun.uSimL, uDt: simComun.uDt,
+              uProf: { value: 300 } } });
+const simCierre = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: SIM_CIERRE_FRAG,
+  uniforms: { ...simComun, uC: { value: null } } });
+const simEspuma = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: SIM_ESPUMA_FRAG,
+  uniforms: { ...simComun, uEsp: { value: null }, uQ: { value: null },
+              uDesplaza: simPrep.uniforms.uDesplaza, uDeriva: { value: new THREE.Vector2() },
+              uTau: { value: 18 }, uVelBarco: { value: 0 },
+              uBarcoInvPrev: { value: new THREE.Matrix4() }, uBoyaB: { value: new THREE.Vector4() } } });
+const simFFT = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: BUTTERFLY_FRAG,
+  uniforms: { uButterfly: { value: butterflyTexture(SIM_N) }, uSrc: { value: null },
+              uStage: { value: 0 }, uStages: { value: Math.log2(SIM_N) }, uN: { value: SIM_N },
+              uVertical: { value: 0 } } });
+
+// IDFT 2D sin normalizar (la misma mariposa que el oleaje).
+function fftSim(src, dst){
+  const st = Math.log2(SIM_N), u = simFFT.uniforms;
+  let s = src, slot = 0;
+  for (let i = 0; i < 2 * st; i++){
+    u.uSrc.value = s; u.uStage.value = i % st; u.uVertical.value = i < st ? 0 : 1;
+    const d = i === 2 * st - 1 ? dst : simLocal.temps[slot];
+    blit(simFFT, d);
+    s = d.texture; slot = 1 - slot;
   }
-});
+}
+
+function limpiaSimLocal(){
+  for (const rt of [...simLocal.q, ...simLocal.esp]){ renderer.setRenderTarget(rt); renderer.setClearColor(0, 1); renderer.clear(); }
+  renderer.setRenderTarget(null); renderer.setClearColor(0x000000, 1);
+}
+
+function unPasoSimLocal(di, dj){
+  simPrep.uniforms.uDesplaza.value.set(di, dj);
+  // 1. preparar: estado desplazado y conjugado + calado de los objetos
+  simPrep.uniforms.uQ.value = simLocal.q[simLocal.iq].texture;
+  blit(simPrep, simLocal.entrada);
+  // 2-4. FFT, rotación espectral, FFT inversa
+  fftSim(simLocal.entrada.texture, simLocal.espectro);
+  simEspectro.uniforms.uA.value = simLocal.espectro.texture;
+  simEspectro.uniforms.uProf.value = P.profundidad;
+  blit(simEspectro, simLocal.entrada);
+  fftSim(simLocal.entrada.texture, simLocal.salida);
+  // 5. normalizar y absorber en los bordes
+  simCierre.uniforms.uC.value = simLocal.salida.texture;
+  simLocal.iq = 1 - simLocal.iq;
+  blit(simCierre, simLocal.q[simLocal.iq]);
+  // Agua aireada
+  const ue = simEspuma.uniforms;
+  ue.uEsp.value = simLocal.esp[simLocal.ie].texture;
+  ue.uQ.value = simLocal.q[simLocal.iq].texture;
+  simLocal.ie = 1 - simLocal.ie;
+  blit(simEspuma, simLocal.esp[simLocal.ie]);
+  ue.uBarcoInvPrev.value.copy(simComun.uBarcoInv.value);
+  ue.uBoyaB.value.copy(simComun.uBoyaA.value);
+}
 
 function pasoSimLocal(dt){
-  const u = simMat.uniforms;
-  if (!P.interaccion){ waterUniforms.uSimZona.value.w = 0; return; }
+  const wu = waterUniforms;
+  if (!P.interaccion){ wu.uSimZona.value.w = 0; return; }
+  // Zona centrada en el punto al que mira la cámara, a saltos de SIM_SALTO téxeles.
+  const ni = Math.round((controls.target.x / SIM_DX - SIM_N / 2) / SIM_SALTO) * SIM_SALTO;
+  const nj = Math.round((controls.target.z / SIM_DX - SIM_N / 2) / SIM_SALTO) * SIM_SALTO;
   if (!simLocal.iniciada){
-    for (const rt of simLocal.rt){ renderer.setRenderTarget(rt); renderer.setClearColor(0, 1); renderer.clear(); }
-    renderer.setRenderTarget(null); renderer.setClearColor(0x000000, 1);
-    simLocal.barcoPrev.copy(waterUniforms.uBarcoInv.value);
+    limpiaSimLocal();
+    simLocal.oi = ni; simLocal.oj = nj; simLocal.acc = 0;
+    simEspuma.uniforms.uBarcoInvPrev.value.copy(wu.uBarcoInv.value);
     simLocal.iniciada = true;
   }
-  // Boya relativa a la superficie que tiene debajo: la simulación trabaja sobre el
-  // oleaje, no sobre y = 0.
   const bo = boya.userData;
   const boyaY = boya.position.y + 0.25 - (bo.hAgua !== undefined ? bo.hAgua : boya.position.y);
-  u.uBoyaA.value.set(boya.position.x, boyaY, boya.position.z, 0.6);
-  if (dt <= 0){ waterUniforms.uSimZona.value.w = 1; return; }
-  const pasos = dt > 1 / 45 ? 2 : 1, h = Math.min(dt, 1 / 20) / pasos;
-  const rv = P.direccionViento * PI / 180, der = P.derivaEspuma * h / SIM_ZONA.tam;
-  u.uDeriva.value.set(Math.cos(rv) * der, Math.sin(rv) * der);
-  u.uDt.value = h;
-  u.uVelBarco.value.set(P.velBarco, P.flotadores ? 1 : 0);
-  u.uBarcoInv.value.copy(waterUniforms.uBarcoInv.value);
-  for (let k = 0; k < pasos; k++){
-    // El empuje del objeto (volumen que cambia de sitio) se aplica una sola vez por
-    // fotograma: en el segundo paso el "antes" ya es el "ahora".
-    u.uBarcoInvPrev.value.copy(k === 0 ? simLocal.barcoPrev : u.uBarcoInv.value);
-    u.uBoyaB.value.copy(k === 0 ? simLocal.boyaPrev : u.uBoyaA.value);
-    u.uPrev.value = simLocal.rt[simLocal.i].texture;
-    simLocal.i = 1 - simLocal.i;
-    blit(simMat, simLocal.rt[simLocal.i]);
+  simComun.uBoyaA.value.set(boya.position.x, boyaY, boya.position.z, 0.6);
+  if (simLocal.iniciada && !simLocal.boyaIni){ simEspuma.uniforms.uBoyaB.value.copy(simComun.uBoyaA.value); simLocal.boyaIni = true; }
+  simComun.uBarcoInv.value.copy(wu.uBarcoInv.value);
+  simComun.uObjActivo.value = P.flotadores ? 1 : 0;
+  // Una lancha que planea se levanta sobre el agua: la sustentación dinámica le quita
+  // calado a medida que sube el Froude (Fr = V/√(gL), L = 5.5 m). Con el calado estático
+  // de 0.45 m a 7 m/s la estela salía de casi un metro; planeando son ~0.2 m de calado
+  // y la ola a 20 m del casco queda en el orden de las medidas en lanchas de ese porte.
+  const Fr = P.velBarco / Math.sqrt(9.81 * 5.5);
+  simComun.uCaladoBarco.value = 0.45 / (1 + Math.pow(Fr / 0.7, 2));
+  simEspuma.uniforms.uVelBarco.value = P.velBarco;
+  const rv = P.direccionViento * PI / 180, der = P.derivaEspuma * SIM_DT;
+  simEspuma.uniforms.uDeriva.value.set(Math.cos(rv) * der, Math.sin(rv) * der);
+
+  simLocal.acc = Math.min(simLocal.acc + Math.max(dt, 0), 3 * SIM_DT);
+  let pasos = 0;
+  while (simLocal.acc >= SIM_DT && pasos < 2){
+    let di = ni - simLocal.oi, dj = nj - simLocal.oj;
+    if (Math.abs(di) >= SIM_N || Math.abs(dj) >= SIM_N){ limpiaSimLocal(); di = dj = 0; }
+    simLocal.oi = ni; simLocal.oj = nj;
+    simComun.uSimOrigen.value.set(ni * SIM_DX, nj * SIM_DX);
+    unPasoSimLocal(di, dj);
+    simLocal.desplazo = di !== 0 || dj !== 0;
+    simLocal.acc -= SIM_DT; pasos++;
   }
-  simLocal.barcoPrev.copy(u.uBarcoInv.value);
-  simLocal.boyaPrev.copy(u.uBoyaA.value);
-  waterUniforms.uSim.value = simLocal.rt[simLocal.i].texture;
-  waterUniforms.uSimZona.value.w = 1;
+  if (simLocal.acc >= SIM_DT) simLocal.acc = SIM_DT * 0.999;   // no acumular deuda
+  wu.uSimQ.value = simLocal.q[simLocal.iq].texture;
+  wu.uSimQPrev.value = simLocal.q[1 - simLocal.iq].texture;
+  wu.uSimEsp.value = simLocal.esp[simLocal.ie].texture;
+  wu.uSimZona.value.set(simLocal.oi * SIM_DX, simLocal.oj * SIM_DX, SIM_L, 1);
+  // Interpolación entre los dos últimos estados (salvo si la zona acaba de moverse:
+  // el anterior está en otras coordenadas).
+  wu.uSimMezcla.value = simLocal.desplazo ? 1 : simLocal.acc / SIM_DT;
 }
 
 /* Boya con física vertical: flotabilidad proporcional a lo sumergido y amortiguación en
@@ -2899,8 +3051,9 @@ function soltarBoya(){
     plano.constant = -(boya.userData.hAgua || 0);
     if (ray.ray.intersectPlane(plano, punto)){
       // Dentro de la zona simulada, que es donde deja rastro.
-      boyaEstado.x = Math.min(Math.max(punto.x, SIM_ZONA.x + 12), SIM_ZONA.x + SIM_ZONA.tam - 12);
-      boyaEstado.z = Math.min(Math.max(punto.z, SIM_ZONA.z + 12), SIM_ZONA.z + SIM_ZONA.tam - 12);
+      const z = waterUniforms.uSimZona.value, m = 18;
+      boyaEstado.x = Math.min(Math.max(punto.x, z.x + m), z.x + SIM_L - m);
+      boyaEstado.z = Math.min(Math.max(punto.z, z.y + m), z.y + SIM_L - m);
     }
   });
   const fin = () => { if (arrastrando){ arrastrando = false; controls.enabled = true; } };
@@ -2953,7 +3106,9 @@ function pintaReflejo(){
 }
 
 const estadoBarco = { ang: 0.6, x: 0, z: -30, dx: 0, dz: 1, vel: P.velBarco };
-const CENTRO_BARCO = { x: 0, z: -30 }, RADIO_BARCO = 55;
+// Derrota dentro de la zona de simulación local (128 m alrededor de donde mira la
+// cámara por defecto), para que la estela sea la simulada y no la analítica.
+const CENTRO_BARCO = { x: 0, z: -5 }, RADIO_BARCO = 40;
 
 // Apoya un flotador sobre el mar: arfada al centro y cabeceo/balanceo por
 // diferencias proa-popa y babor-estribor, todo suavizado para no vibrar.

@@ -839,20 +839,39 @@ float cumuloCapa(vec3 p, float capa, out float alto){
   vec3 wq = p / (s * 0.9) + giro;
   r += (vec2(vnoise3(wq), vnoise3(wq + 5.2)) - 0.5) * s * 0.25;
   p.y += (vnoise3(wq + 9.7) - 0.5) * alto * 0.2;
-  // Cuerpo: elipsoide ancho y bajo centrado en la base (la mitad inferior la corta la
-  // base), que da la base plana y los flancos.
-  float d = 1.0 - length(vec3(r.x / s, p.y / (alto * 0.55), r.y / s));
-  // Seis burbujas (térmicas) de tamaños y alturas distintos, más altas cuanto más
-  // cerca del centro: la cima en coliflor, nunca simétrica.
-  for (int k = 0; k < 6; k++){
-    float hk = fract(sin(giro * 12.9 + float(k) * 4.1) * 43758.5);
-    float hj = fract(hk * 7.31 + 0.17);
-    float a = giro + float(k) * 1.047 + 1.2 * (hj - 0.5);
-    float dk = mix(0.1, 0.7, hk);
-    vec2 ck = vec2(cos(a), sin(a)) * s * dk;
-    float rk = s * mix(0.28, 0.5, hj);
-    float yk = alto * mix(0.8, 0.35, dk) * mix(0.75, 1.0, hj);
-    d = max(d, 1.0 - length(vec3((r - ck) / rk, (p.y - yk) / (rk * max(alto / s, 0.7) * 0.9))));
+  // Racimo de térmicas en tres niveles (antes: un cuerpo y seis burbujas iguales en
+  // anillo, que daba cúpulas redondas y "corazones" de dos lóbulos simétricos).
+  //  · base: 3 burbujas anchas y bajas, que hacen la base plana y ancha;
+  //  · hombros: 4 medianas, repartidas sin simetría;
+  //  · cima: 3 pequeñas, más altas y corridas a sotavento (la cizalladura), que dan la
+  //    cima irregular en coliflor.
+  // Tamaños por ley de potencias: una o dos dominan y el resto son pequeñas.
+  float asp = max(alto / s, 0.6);
+  float d = -1.0;
+  // Azar por burbuja con secuencias de Weyl (fract de múltiplos irracionales): sin el
+  // sin() por burbuja, que con 10 burbujas y dos rejillas era el grueso del coste.
+  float h0 = fract(giro * 0.1379);
+  for (int k = 0; k < 10; k++){
+    float fk = float(k);
+    float hk = fract(h0 + fk * 0.6180340);
+    float hj = fract(h0 * 3.1 + fk * 0.7548777);
+    float hm = fract(h0 * 5.7 + fk * 0.5698403);
+    float nivel = k < 3 ? 0.0 : (k < 7 ? 1.0 : 2.0);
+    // Radio horizontal: base ancha, cima pequeña; potencia para la desigualdad.
+    float rk = s * mix(0.62, 0.36, nivel * 0.5) * mix(0.6, 1.1, pow(hj, 1.8));
+    // Distancia al centro: la base y los hombros se abren; la cima se concentra.
+    float dk = s * mix(mix(0.2, 0.55, hk), mix(0.0, 0.22, hk), nivel * 0.5);
+    float a = giro * (1.0 + nivel) + fk * 2.39996 + 0.8 * (hm - 0.5);
+    vec2 ck = vec2(cos(a), sin(a)) * dk + uVientoNubes * (nivel * 0.05 * alto);
+    float yk = alto * (nivel < 0.5 ? 0.12 : (nivel < 1.5 ? 0.4 : 0.6)) * mix(0.8, 1.1, hm);
+    // Base y hombros achatados según la esbeltez de la nube; las de la cima casi
+    // esféricas (si se estiran con la nube salían agujas).
+    float ry = rk * mix(asp * 0.55, min(asp * 0.7, 1.1), nivel * 0.5);
+    vec2 dr = (r - ck) / rk;
+    float h2 = dot(dr, dr);
+    if (h2 >= 1.0) continue;   // fuera de esta burbuja en planta: no puede subir d
+    float dy = (p.y - yk) / ry;
+    d = max(d, 1.0 - sqrt(h2 + dy * dy));
   }
   // Base plana y neta.
   return d * smoothstep(0.0, 0.03 * alto + 20.0, p.y);
@@ -1053,9 +1072,12 @@ vec4 skyFull(vec3 dir){
     // ilumina: el color del sol bajo se neutraliza y la base queda gris, no marrón.
     vec3 solDif = mix(sol, vec3(dot(sol, vec3(0.299, 0.587, 0.114))), 0.3 + 0.6 * (1.0 - dif));
     vec3 ambG = mix(amb, vec3(dot(amb, vec3(0.299, 0.587, 0.114))), 0.5 * (1.0 - dif));
+    // Base gris: en el primer 20 % de altura la luz que rebota dentro de la nube llega
+    // muy gastada; en las fotos la base es 2-3 veces más oscura que la cima al sol.
+    float baseG = mix(0.5, 1.0, smoothstep(0.0, 0.22, hRel));
     vec3 Ls = sol * ((fase * Tsol + 0.35 * fase2 * Tsol2) * polvo)
-            + solDif * (0.30 * dif * mix(0.35, 1.0, Tsol))
-            + ambG * (0.3 + 0.7 * hRel) * dif
+            + solDif * (0.30 * dif * mix(0.35, 1.0, Tsol)) * baseG
+            + ambG * (0.3 + 0.7 * hRel) * dif * baseG
             // La base recibe también la luz que devuelve el mar: azulada y débil.
             + amb * vec3(0.55, 0.75, 0.95) * (0.18 * (1.0 - hRel));
     float a = 1.0 - exp(-sig * dt);

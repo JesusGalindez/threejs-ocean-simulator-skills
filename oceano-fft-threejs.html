@@ -5945,11 +5945,29 @@ function applyPreset(name){
 }
 function refresh(){ gui.controllersRecursive().forEach(c => c.updateDisplay()); }
 
-gui.add(actions, 'preajuste', Object.keys(PRESETS)).name('preajuste').onChange(applyPreset);
-gui.add(actions, 'calidad', Object.keys(CALIDADES)).name('calidad').onChange(aplicaCalidad);
-gui.add(actions, 'nuevaSemilla').name('nueva semilla');
-gui.add(actions, 'reiniciarCamara').name('reiniciar cámara');
-gui.add(actions, 'sumergirse').name('sumergirse');
+/* Panel simple y avanzado. El simple reúne lo que un cliente toca: preajuste, calidad,
+   cielo, región, barco, noche y buceo. Las carpetas de siempre quedan detrás de
+   "controles avanzados" (cerrado por defecto), sin cambiar ninguna. Los controles
+   duplicados apuntan a las mismas variables: refresh() los mantiene al día. */
+const gBasico = gui.addFolder('Escena');
+gBasico.add(actions, 'preajuste', Object.keys(PRESETS)).name('preajuste').onChange(v => { applyPreset(v); refresh(); });
+gBasico.add(actions, 'calidad', Object.keys(CALIDADES)).name('calidad').onChange(aplicaCalidad);
+gBasico.add(P, 'tipoCielo', Object.keys(TIPOS_CIELO)).name('tipo de cielo').onChange(aplicaCielo);
+gBasico.add(P, 'region', Object.keys(REGIONES)).name('región').onChange(aplicaCielo);
+gBasico.add(P, 'tipoBarco', { 'velero de 12 m': 'velero', 'lancha de 5.5 m': 'lancha' })
+  .name('barco').onChange(v => ponBarco(v));
+gBasico.add(P, 'noche', 0, 1, 0.01).name('noche (sol → luna)');
+gBasico.add(P, 'buceo').name('bucear (cruzar la superficie)');
+gBasico.add(actions, 'sumergirse').name('sumergirse');
+gBasico.add(actions, 'reiniciarCamara').name('reiniciar cámara');
+gBasico.add(actions, 'nuevaSemilla').name('nueva semilla');
+const avanzadas = gui.folders.filter(f => f !== gBasico);
+const vistaPanel = { avanzado: false };
+function muestraAvanzado(v){ for (const f of avanzadas) f.show(v); }
+gBasico.add(vistaPanel, 'avanzado').name('controles avanzados').onChange(muestraAvanzado);
+// La carpeta simple va la primera del panel.
+gui.$children.insertBefore(gBasico.domElement, gui.$children.firstChild);
+muestraAvanzado(false);
 
 addEventListener('keydown', e => {
   if (e.key === 'h' || e.key === 'H') gui.show(gui._hidden);

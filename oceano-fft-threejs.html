@@ -205,6 +205,7 @@ const P = {
   nubesMedias: 0.25,   // altocúmulos
   nubesTamano: 1.0,    // tamaño de los cúmulos
   nubesEstrato: 0.0,   // capa de estratocúmulos
+  nubesBancos: 0.5,    // bancos de nubes en el horizonte
   nubesDesarrollo: 0.0, // 0 = cúmulos bajos, 1 = torres
   tipoCielo: 'Personalizado',
   region: 'Templada',
@@ -588,6 +589,7 @@ uniform vec3  uCieloCenit;
 uniform vec2  uCieloOrigen;   // xz del mundo desde el que se horneó el mapa (la cámara)
 uniform vec2  uVientoNubes;   // hacia dónde sopla el viento (unitario)
 uniform float uNubesMedias;   // cantidad de altocúmulos (0 = ninguno)
+uniform float uBancos;        // bancos de nubes en el horizonte (0 = ninguno)
 uniform vec3  uSunDir;
 
 const vec3  SKY_UP = vec3(0.0, 1.0, 0.0);
@@ -999,6 +1001,36 @@ vec4 skyFull(vec3 dir){
     vec3 colA = luzA * (faseA * TsA + 0.4 * faseA2 * TsA2 + 0.12)
               + uCieloCenit * (0.75 - 0.3 * banco);
     fondo = mix(fondo, colA, aa);
+  }
+  // Bancos del horizonte: filas bajas de nubes lejanas (50-150 km) entre ~0.3° y 3° de
+  // elevación, alargadas en horizontal y rotas. Se pintan como capa 2D en la cúpula: a
+  // esa distancia no se les ve volumen y el raymarching solo daría ruido. Color de
+  // bruma iluminada (cielo del horizonte más un poco de sol filtrado) y con techo de
+  // brillo: nunca más de 1.15 veces el cielo de detrás, para que no vuelva la franja
+  // blanca del horizonte.
+  float bh = 0.0;
+  if (uBancos > 0.001 && mu < 0.06){
+    float el = mu * 57.2958;                       // grados
+    float az = atan(dir.z, dir.x);
+    vec2 qb = vec2(az * 38.0 + uCloudDrift.x * 0.6, el * 2.2);
+    float n = fbm5(qb);
+    float n2 = fbm3(vec2(az * 9.0 + 5.0, 0.0));    // qué tramos del horizonte tienen bancos
+    // Cima de cada tramo: más alta donde el ruido es mayor (filas de alturas distintas).
+    float tope = mix(0.8, 3.0, n * n) * (0.6 + 0.8 * n2);
+    float perfil = smoothstep(0.15, 0.45, el) * (1.0 - smoothstep(tope * 0.55, tope, el));
+    float rotos = smoothstep(0.34, 0.54, fbm3(vec2(az * 70.0, el * 4.0) + 11.0));
+    bh = min(1.0, perfil * rotos * smoothstep(0.2, 0.45, n2) * uBancos * 2.0);
+    vec3 luzB = luzSol(sun, 1500.0);
+    float cB = max(dot(normalize(vec3(dir.x, 0.0, dir.z)), normalize(vec3(sun.x, 0.0, sun.z))), 0.0);
+    // Relieve: la parte baja de cada banco es más gris (la bruma que hay debajo la ve
+    // en sombra) y la alta, al sol, más clara; es lo que los separa del cielo de fondo.
+    float hB = clamp(el / max(tope, 0.3), 0.0, 1.0);
+    vec3 gris = vec3(dot(fondo, vec3(0.299, 0.587, 0.114)));
+    vec3 colB = mix(mix(fondo, gris, 0.5) * 0.86, fondo * 1.1, smoothstep(0.1, 0.8, hB))
+              + luzB * (0.015 + 0.04 * pow(cB, 4.0)) * hB;
+    float lB = dot(colB, vec3(0.299, 0.587, 0.114)), lF = dot(fondo, vec3(0.299, 0.587, 0.114));
+    colB *= min(1.0, 1.15 * lF / max(lB, 1e-4));
+    fondo = mix(fondo, colB, bh * 0.9);
   }
   if (uCloudCover <= 0.001) return vec4(fondo, (1.0 - ai * 0.5) * (1.0 - aa * 0.6));
 
@@ -3636,6 +3668,7 @@ const skyPhys = {
   uNubesMedias: { value: 0 },
   uNubesTam:    { value: 1 },
   uEstrato:     { value: 0 },
+  uBancos:      { value: 0 },
   uNubesDes:    { value: 0 },
   uSunDir:      uSunRef,
   uCloudCover:  { value: P.nubesCobertura },
@@ -5529,6 +5562,7 @@ function syncUniforms(){
   skyPhys.uCloudCover.value = P.nubesCobertura;
   skyPhys.uNubesTam.value = P.nubesTamano;
   skyPhys.uEstrato.value = P.nubesEstrato;
+  skyPhys.uBancos.value = P.nubesBancos;
   skyPhys.uNubesDes.value = P.nubesDesarrollo;
   skyPhys.uNubesMedias.value = P.nubesMedias;
   skyPhys.uVientoNubes.value.set(Math.cos(P.direccionViento * PI / 180), Math.sin(P.direccionViento * PI / 180));
@@ -5560,21 +5594,21 @@ syncUniforms();
    del preajuste. "Personalizado" no cambia nada. */
 const TIPOS_CIELO = {
   'Personalizado': null,
-  'Despejado':            { nubesCobertura: 0.0,  nubesCirros: 0.12, nubesMedias: 0.0,  nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0, nubesEstrato: 0 },
-  'Cúmulos de buen tiempo': { nubesCobertura: 0.26, nubesCirros: 0.2, nubesMedias: 0.0, nubesTamano: 1.0, nubesDesarrollo: 0.05, nubesEspesor: 900,  nubesDensidad: 1.0, nubesEstrato: 0 },
-  'Cúmulos grandes':      { nubesCobertura: 0.34, nubesCirros: 0.15, nubesMedias: 0.1,  nubesTamano: 1.8, nubesDesarrollo: 0.45, nubesEspesor: 1600, nubesDensidad: 1.1, nubesEstrato: 0 },
-  'Torres de cúmulo':     { nubesCobertura: 0.3,  nubesCirros: 0.25, nubesMedias: 0.0,  nubesTamano: 2.2, nubesDesarrollo: 0.9,  nubesEspesor: 2800, nubesDensidad: 1.2, nubesEstrato: 0 },
-  'Campo de cúmulos':     { nubesCobertura: 0.42, nubesCirros: 0.1,  nubesMedias: 0.15, nubesTamano: 1.3, nubesDesarrollo: 0.3,  nubesEspesor: 1300, nubesDensidad: 1.1, nubesEstrato: 0 },
-  'Cielo aborregado':     { nubesCobertura: 0.12, nubesCirros: 0.3,  nubesMedias: 0.95, nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0, nubesEstrato: 0 },
-  'Estratocúmulos':       { nubesCobertura: 0.22, nubesCirros: 0.0,  nubesMedias: 0.1,  nubesTamano: 1.2, nubesDesarrollo: 0.0,  nubesEspesor: 800,  nubesDensidad: 1.1, nubesEstrato: 0.8 },
-  'Cubierto':             { nubesCobertura: 0.82, nubesCirros: 0.0,  nubesMedias: 0.0,  nubesTamano: 1.0, nubesDesarrollo: 0.0,  nubesEspesor: 1400, nubesDensidad: 1.4, nubesEstrato: 0 },
-  'Cirros altos':         { nubesCobertura: 0.05, nubesCirros: 0.9,  nubesMedias: 0.1,  nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0, nubesEstrato: 0 },
+  'Despejado':            { nubesCobertura: 0.0,  nubesCirros: 0.12, nubesMedias: 0.0,  nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0, nubesEstrato: 0, nubesBancos: 0.2 },
+  'Cúmulos de buen tiempo': { nubesCobertura: 0.26, nubesCirros: 0.2, nubesMedias: 0.0, nubesTamano: 1.0, nubesDesarrollo: 0.05, nubesEspesor: 900,  nubesDensidad: 1.0, nubesEstrato: 0, nubesBancos: 0.5 },
+  'Cúmulos grandes':      { nubesCobertura: 0.34, nubesCirros: 0.15, nubesMedias: 0.1,  nubesTamano: 1.8, nubesDesarrollo: 0.45, nubesEspesor: 1600, nubesDensidad: 1.1, nubesEstrato: 0, nubesBancos: 0.6 },
+  'Torres de cúmulo':     { nubesCobertura: 0.3,  nubesCirros: 0.25, nubesMedias: 0.0,  nubesTamano: 2.2, nubesDesarrollo: 0.9,  nubesEspesor: 2800, nubesDensidad: 1.2, nubesEstrato: 0, nubesBancos: 0.5 },
+  'Campo de cúmulos':     { nubesCobertura: 0.42, nubesCirros: 0.1,  nubesMedias: 0.15, nubesTamano: 1.3, nubesDesarrollo: 0.3,  nubesEspesor: 1300, nubesDensidad: 1.1, nubesEstrato: 0, nubesBancos: 0.7 },
+  'Cielo aborregado':     { nubesCobertura: 0.12, nubesCirros: 0.3,  nubesMedias: 0.95, nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0, nubesEstrato: 0, nubesBancos: 0.4 },
+  'Estratocúmulos':       { nubesCobertura: 0.22, nubesCirros: 0.0,  nubesMedias: 0.1,  nubesTamano: 1.2, nubesDesarrollo: 0.0,  nubesEspesor: 800,  nubesDensidad: 1.1, nubesEstrato: 0.8, nubesBancos: 0.6 },
+  'Cubierto':             { nubesCobertura: 0.82, nubesCirros: 0.0,  nubesMedias: 0.0,  nubesTamano: 1.0, nubesDesarrollo: 0.0,  nubesEspesor: 1400, nubesDensidad: 1.4, nubesEstrato: 0, nubesBancos: 0.0 },
+  'Cirros altos':         { nubesCobertura: 0.05, nubesCirros: 0.9,  nubesMedias: 0.1,  nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0, nubesEstrato: 0, nubesBancos: 0.2 },
 };
 /* Región: la latitud cambia la altura a la que condensan los cúmulos (bajo en los
    alisios del trópico, ~600-800 m), cuánto crecen (más convección con mar caliente), la
    bruma y el agua. Se aplica encima del tipo de cielo. */
 const REGIONES = {
-  'Tropical': { nubesAltura: 700,  espesor: 1.3, desarrollo: 0.25, turbidez: 3.0, tipoAgua: 'IB',  profundidadOptica: 12 },
+  'Tropical': { nubesAltura: 700,  espesor: 1.3, desarrollo: 0.25, bancos: 1.3, turbidez: 3.0, tipoAgua: 'IB',  profundidadOptica: 12 },
   'Templada': { nubesAltura: 1200, espesor: 1.0, desarrollo: 0.0,  turbidez: 4.0, tipoAgua: 'II',  profundidadOptica: 8 },
   'Subpolar': { nubesAltura: 800,  espesor: 0.75, desarrollo: -0.2, turbidez: 2.2, tipoAgua: 'III', profundidadOptica: 6 },
 };
@@ -5584,6 +5618,7 @@ function aplicaCielo(){
     Object.assign(P, t);
     P.nubesEspesor = Math.round(t.nubesEspesor * r.espesor);
     P.nubesDesarrollo = Math.min(1, Math.max(0, t.nubesDesarrollo + r.desarrollo));
+    P.nubesBancos = Math.min(1, t.nubesBancos * (r.bancos || 1));
   }
   Object.assign(P, { nubesAltura: r.nubesAltura, turbidez: r.turbidez, tipoAgua: r.tipoAgua,
                      profundidadOptica: r.profundidadOptica });
@@ -5650,6 +5685,7 @@ gClouds.add(P, 'nubesCobertura', 0, 1, 0.01).name('cobertura');
 gClouds.add(P, 'nubesTamano', 0.5, 2.5, 0.05).name('tamaño de los cúmulos');
 gClouds.add(P, 'nubesDesarrollo', 0, 1, 0.01).name('desarrollo vertical');
 gClouds.add(P, 'nubesEstrato', 0, 1, 0.01).name('estratocúmulos');
+gClouds.add(P, 'nubesBancos', 0, 1, 0.01).name('bancos del horizonte');
 gClouds.add(P, 'nubesDensidad', 0, 1.5, 0.01).name('densidad');
 gClouds.add(P, 'nubesEscala', 0.2, 4, 0.05).name('escala');
 gClouds.add(P, 'nubesAltura', 400, 6000, 50).name('altura (m)');
@@ -6004,7 +6040,7 @@ function frame(){
   const sig = [P.turbidez, P.rayleigh, P.mie, P.mieG, P.elevacionSol, P.azimutSol,
                P.nubesCobertura, P.nubesDensidad, P.nubesAltura, P.nubesEscala,
                P.nubesCirros, P.nubesEspesor, P.noche, P.nubesMedias, P.direccionViento,
-               P.nubesTamano, P.nubesDesarrollo, P.nubesEstrato].join(',');
+               P.nubesTamano, P.nubesDesarrollo, P.nubesEstrato, P.nubesBancos].join(',');
   // Las nubes derivan muy despacio. El horneado volumétrico es caro, así que mientras
   // solo derivan se rehornea una banda de filas por fotograma (el mapa entero cada
   // BANDAS_CIELO fotogramas); si cambia un parámetro se hornea entero de golpe.

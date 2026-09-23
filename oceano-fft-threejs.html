@@ -3617,6 +3617,9 @@ function nuevoSkyRT(w){
   rt.texture.colorSpace = THREE.NoColorSpace;
   return rt;
 }
+/* Mapa rápido (512): se hornea entero en ~30 ms y se muestra mientras el grande se
+   reconstruye por bandas tras un cambio (ver "Reconstrucción" en el bucle). */
+const skyRTRapido = nuevoSkyRT(512);
 function makeSkyRT(w){
   if (skyRT){ skyRT.dispose(); skyRTTrabajo.dispose(); }
   skyRT = nuevoSkyRT(w);
@@ -5143,8 +5146,7 @@ let bakeTimer = 1;
    de sobra para lo que derivan. */
 let BANDAS_CIELO = 16, PERIODO_CIELO = 1.0;
 const derivaHist = new THREE.Vector2();   // deriva de las nubes al completarse la historia (skyRT)
-const copiaCielo = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: COPY_FRAG,
-  uniforms: { uSrc: { value: null } } });
+const reconCielo = { activa: false, banda: 0, desdeCambio: 1 };
 let bandaCielo = 0, cicloCielo = 0, acumCielo = 0;
 
 makeSkyRT(P.resolucionCielo);
@@ -5935,30 +5937,62 @@ function frame(){
     Math.hypot(camera.position.x - waterUniforms.uSombra.value.x,
                camera.position.z - waterUniforms.uSombra.value.y) > SOMBRA_RADIO * 0.25;
   // Paralaje: el cielo está horneado desde la posición de la cámara. Si se aleja más de
-  // 300 m (a 2 km de altura de nubes, ~8°), se vuelve a hornear desde la nueva.
+  // 300 m (a 2 km de altura de nubes, ~8°), se reconstruye desde la nueva mientras se
+  // sigue viendo el anterior (las nubes solo se corren un poco hasta el intercambio).
   const org = skyPhys.uCieloOrigen.value;
   if (Math.hypot(camera.position.x - org.x, camera.position.z - org.y) > 300){
     org.set(camera.position.x, camera.position.z);
-    skySig = '';
+    reconCielo.activa = true; reconCielo.banda = 0;
   }
-  const cambioCielo = sig !== skySig;
+  reconCielo.desdeCambio += dt;
+  // Al arrastrar un control el mapa rápido se rehace como mucho cada 0.12 s (cuesta
+  // 30-50 ms): rehacerlo en cada fotograma dejaba el arrastre a ~20 fps.
+  const cambioCielo = sig !== skySig && (reconCielo.desdeCambio > 0.12 || !reconCielo.activa);
   const bu = skyBakeMat.uniforms;
   if (cambioCielo){
-    // Horneado entero en los dos mapas, sin historia: nada de estela del cielo anterior.
+    // Un horneado entero del mapa grande a 2048 cuesta ~0.45 s en la Intel HD 6000: al
+    // tocar un control el cuadro se congelaba. Ahora se hornea entero el mapa rápido
+    // (512, ~30 ms) y se muestra ya; el grande se reconstruye por bandas detrás.
+    // Sin historia: uHistCielo a null (si apuntara al mapa que se escribe, el
+    // navegador descarta el dibujo por realimentación).
     skySig = sig;
     bu.uMezclaCielo.value = 1;
-    // Sin historia de verdad: uHistCielo seguía apuntando a skyRT, el mismo mapa que se
-    // escribe. Ese bucle de realimentación hace que el navegador descarte el dibujo, y
-    // el cielo nuevo aparecía por las bandas al 20 % por ciclo: tras cambiar el sol se
-    // quedaba en el 89 % de su brillo (medido: cenit 0.165 frente a 0.185).
     bu.uHistCielo.value = null;
-    blit(skyBakeMat, skyRT);
-    derivaHist.copy(skyPhys.uCloudDrift.value);
-    // El de trabajo se copia en vez de hornearse otra vez: a 2048 cada horneado entero
-    // cuesta ~0.45 s en la Intel HD 6000 y al arrastrar un control se notaba el doble.
-    copiaCielo.uniforms.uSrc.value = skyRT.texture;
-    blit(copiaCielo, skyRTTrabajo);
-    bandaCielo = 0; cicloCielo = 0;
+    blit(skyBakeMat, skyRTRapido);
+    skyLookup.uSkyTex.value = skyRTRapido.texture;
+    skyLookup.uSkyLod.value.set(512, 7);
+    reconCielo.activa = true; reconCielo.banda = 0; reconCielo.desdeCambio = 0;
+  }
+  if (reconCielo.activa){
+    // Reconstrucción: bandas del mapa grande sin historia. Una o dos por fotograma según
+    // lo que cuesten (11 ms con una rejilla de cúmulos, 23 ms con dos, a 2048 en la Intel
+    // HD 6000): con un ritmo por reloj, un fotograma lento pedía más bandas en el
+    // siguiente y se encadenaban cuadros de 150 ms. A 15 fps son 2-4 s con el mapa
+    // rápido a la vista. Mientras se arrastra un control se espera: cada cambio la
+    // reiniciaría. Al completarse pasa a verse y sigue la acumulación normal.
+    if (!cambioCielo && reconCielo.desdeCambio > 0.12 && sig === skySig){
+      const n = Math.min(BANDAS_CIELO - reconCielo.banda, P.nubesCobertura > 0.2 ? 1 : 2);
+      const alto = skyRT.height / BANDAS_CIELO;
+      bu.uMezclaCielo.value = 1;
+      bu.uHistCielo.value = null;
+      skyRTTrabajo.scissorTest = true;
+      for (let i = 0; i < n; i++, reconCielo.banda++){
+        skyRTTrabajo.texture.generateMipmaps = reconCielo.banda === BANDAS_CIELO - 1;
+        bu.uSemillaCielo.value = (bu.uSemillaCielo.value + 1) % 1000;
+        skyRTTrabajo.scissor.set(0, reconCielo.banda * alto, skyRT.width, alto);
+        blit(skyBakeMat, skyRTTrabajo);
+      }
+      skyRTTrabajo.scissorTest = false;
+      skyRTTrabajo.texture.generateMipmaps = true;
+      if (reconCielo.banda >= BANDAS_CIELO){
+        [skyRT, skyRTTrabajo] = [skyRTTrabajo, skyRT];
+        skyLookup.uSkyTex.value = skyRT.texture;
+        skyLookup.uSkyLod.value.set(skyRT.width, Math.log2(skyRT.width) - 2);
+        derivaHist.copy(skyPhys.uCloudDrift.value);
+        reconCielo.activa = false;
+        bandaCielo = 0; cicloCielo = 0; acumCielo = 0;
+      }
+    }
   } else if ((nubesVivas || cicloCielo < 30)
              && (acumCielo = Math.min(acumCielo + dt * BANDAS_CIELO / PERIODO_CIELO
                  * (P.nubesCobertura > 0.2 ? 0.7 : 1), 1.5)) >= 1){

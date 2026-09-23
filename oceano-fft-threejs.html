@@ -1815,6 +1815,19 @@ float encajeEspuma(vec2 p, float fresca){
   return a * mix(1.0, b, 0.65);
 }
 
+/* Fresnel exacto aire→agua (dieléctrico sin polarizar, n = 1.333). El de Schlick
+   reflejaba de más a incidencia rasante (0.641 frente a 0.584 a 85°, 0.396 frente a
+   0.347 a 80°), justo la franja que llena la pantalla con la cámara baja: el mar
+   lejano salía lechoso, con demasiado cielo y poco color de agua. A incidencia
+   normal los dos dan 0.020. */
+float fresnelAgua(float c){
+  c = clamp(c, 0.0, 1.0);
+  float ct = sqrt(max(1.0 - (1.0 - c * c) / (1.333 * 1.333), 0.0));
+  float rs = (c - 1.333 * ct) / (c + 1.333 * ct);
+  float rp = (1.333 * c - ct) / (1.333 * c + ct);
+  return 0.5 * (rs * rs + rp * rp);
+}
+
 void main(){
   // Agua dentro del volumen del casco: con mar gruesa la cresta atravesaba la cubierta.
   // Desde fuera la tapa el propio casco; lo que se descarta es lo que asomaría encima.
@@ -1948,8 +1961,7 @@ void main(){
   float a2  = a * a + varM + max(mssRacha, uMssSub);
   float aEf = sqrt(a2);
 
-  // Fresnel de Schlick (n_agua ≈ 1.333 → F0 ≈ 0.02)
-  float F = 0.02 + 0.98 * pow(1.0 - NoV, 5.0);
+  float F = fresnelAgua(NoV);
   // Rachas: una mancha rugosa vista de canto ofrece facetas más de frente a la
   // cámara (incidencia media menos rasante) y refleja menos cielo, por eso se ve
   // oscura; en la calma entre rachas pasa lo contrario. Se aplica como cociente
@@ -1960,7 +1972,7 @@ void main(){
     float sv = 1.0 - NoV * NoV;
     float nMed = sqrt(NoV * NoV + 0.5 * (varM + uMssSub) * sv);
     float nRac = sqrt(NoV * NoV + 0.5 * (varM + mssRacha) * sv);
-    F *= (0.02 + 0.98 * pow(1.0 - nRac, 5.0)) / (0.02 + 0.98 * pow(1.0 - nMed, 5.0));
+    F *= fresnelAgua(nRac) / fresnelAgua(nMed);
   }
   F = clamp(F * uReflectivity, 0.0, 1.0);
 

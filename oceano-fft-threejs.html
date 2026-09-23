@@ -969,16 +969,36 @@ vec4 skyFull(vec3 dir){
     vec2 xa = dir.xz * tA + uCieloOrigen + uCloudDrift * (max(uCloudScale, 0.05) / 0.0007) * 1.4;
     float sc = 0.0007 / max(uCloudScale, 0.05);
     float banco = smoothstep(0.45, 0.72, fbm3(xa * sc * 0.5 + vec2(3.3, 8.1)));
+    // Los bancos (~3 km) también se aliasean de lejos, con el sol filtrado por el mip del
+    // reflejo en rayas verticales sobre el mar: pasan a su media entre 20 y 45 km.
+    banco = mix(banco, 0.3, smoothstep(20000.0, 45000.0, tA));
     // Bolas de ~250-500 m (la octava de 8 celdas sobre 3.6 km) y detalle fino encima.
     vec2 wa = texture(uWorley, vec3(xa / 3600.0, 0.37)).rg;
-    float bolas = wa.r * 0.8 + wa.g * 0.2;
+    // Lejos (a ras de horizonte un téxel del mapa abarca varias bolitas) el Worley se
+    // aliasea en ruido por columnas; se sustituye por su valor medio (0.62).
+    float lejB = smoothstep(22000.0, 45000.0, tA);
+    float bolas = mix(wa.r * 0.8 + wa.g * 0.2, 0.62, lejB);
     float lejosA = 1.0 - smoothstep(25000.0, 70000.0, tA);
-    aa = smoothstep(0.42, 0.8, bolas * (0.6 + 0.55 * banco)) * banco * uNubesMedias * lejosA;
-    aa = mix(aa, uNubesMedias * 0.15, smoothstep(0.08, 0.0, mu));
+    // Más bolitas por banco (umbral más bajo) y opacidad por espesor óptico: antes era
+    // una mezcla lineal con tope 0.85 y color fijo, y con el sol alto las bolitas salían
+    // casi del color del cielo.
+    float dA = smoothstep(0.35, 0.66, bolas * (0.6 + 0.55 * banco)) * banco * uNubesMedias * lejosA;
+    dA = mix(dA, uNubesMedias * 0.15, smoothstep(0.08, 0.0, mu));
+    aa = 1.0 - exp(-dA * 3.0);
+    // Luz de las bolitas, como la de los cúmulos pero en capa fina: sombra propia con una
+    // muestra hacia el sol (a 300 m), fase de Henyey-Greenstein doble (borde plateado
+    // cerca del sol) y una segunda octava de dispersión que ilumina el interior; el
+    // cenit como ambiente, algo menos por debajo del banco (lo tapa el propio banco).
     vec3 luzA = luzSol(sun, hA);
     float cA = dot(dir, sun);
-    vec3 colA = luzA * (0.22 + 0.5 * pow(max(cA, 0.0), 6.0)) + uCieloCenit * 0.55;
-    fondo = mix(fondo, colA, aa * 0.85);
+    vec2 wS = texture(uWorley, vec3((xa + sun.xz * 300.0) / 3600.0, 0.37)).rg;
+    float dS = smoothstep(0.35, 0.66, mix(wS.r * 0.8 + wS.g * 0.2, 0.62, lejB) * (0.6 + 0.55 * banco)) * banco;
+    float TsA = exp(-dS * 2.2), TsA2 = exp(-dS * 0.6);
+    float faseA = PI * mix(fasesHG(cA, 0.65), fasesHG(cA, -0.20), 0.30);
+    float faseA2 = PI * mix(fasesHG(cA, 0.32), fasesHG(cA, -0.10), 0.30);
+    vec3 colA = luzA * (faseA * TsA + 0.4 * faseA2 * TsA2 + 0.12)
+              + uCieloCenit * (0.75 - 0.3 * banco);
+    fondo = mix(fondo, colA, aa);
   }
   if (uCloudCover <= 0.001) return vec4(fondo, (1.0 - ai * 0.5) * (1.0 - aa * 0.6));
 

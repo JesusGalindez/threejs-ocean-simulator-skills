@@ -4342,6 +4342,34 @@ boyaEsp.matrixAutoUpdate = false; reflScene.add(boyaEsp);
 const reflHemi = new THREE.HemisphereLight(0x1a2a33, 0xbfd4e6, 0.9);   // cielo y suelo cambiados
 const reflSol = new THREE.DirectionalLight(0xfff1dc, 1.6);
 reflScene.add(reflHemi, reflSol, reflSol.target);
+/* Entorno para los materiales de barco y boya: el cielo que ya está horneado, pasado a
+   un cubo de 128 con la misma cúpula y un suelo del color del mar lejano, y prefiltrado
+   (PMREM) para la rugosidad. Sin él los metales y el gelcoat solo veían dos colores
+   planos (la luz hemisférica) y se veían apagados: ni reflejaban el cielo ni el naranja
+   del atardecer. Se rehace cada 2 s (cubo + PMREM ~3-5 ms). */
+const entorno = {
+  cubo: new THREE.WebGLCubeRenderTarget(128, { type: THREE.HalfFloatType }),
+  escena: new THREE.Scene(), pmrem: new THREE.PMREMGenerator(renderer), rt: null, t: 1e9
+};
+entorno.camara = new THREE.CubeCamera(0.5, 400, entorno.cubo);
+entorno.escena.add(new THREE.Mesh(skyMesh.geometry, skyMat));
+entorno.suelo = new THREE.Mesh(new THREE.CircleGeometry(300, 24).rotateX(-PI / 2),
+  new THREE.MeshBasicMaterial({ color: 0x0a1a22 }));
+entorno.suelo.position.y = -2;
+entorno.escena.add(entorno.suelo);
+function actualizaEntorno(){
+  entorno.camara.position.set(camera.position.x, 0, camera.position.z);
+  entorno.escena.children[0].position.copy(entorno.camara.position);
+  entorno.suelo.position.set(camera.position.x, -2, camera.position.z);
+  // Suelo: el agua lejana vista de canto, oscura y del color del cielo que refleja.
+  entorno.suelo.material.color.copy(waterUniforms.uDeep.value).multiplyScalar(1.4)
+    .lerp(hemiFlot.color, 0.12).multiplyScalar(1 - 0.9 * P.noche);
+  entorno.camara.update(renderer, entorno.escena);
+  if (entorno.rt) entorno.rt.dispose();
+  entorno.rt = entorno.pmrem.fromCubemap(entorno.cubo.texture);
+  scene.environment = reflScene.environment = entorno.rt.texture;
+  entorno.t = 0;
+}
 const reflRT = new THREE.WebGLRenderTarget(4, 4, {
   type: THREE.HalfFloatType, format: THREE.RGBAFormat,
   minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
@@ -6117,7 +6145,9 @@ function frame(){
   }
   // Las luces de three (barco y boya) bajan con la noche como la luz de los shaders.
   const fN = 1 - 0.92 * P.noche;
-  hemiFlot.intensity = reflHemi.intensity = 0.9 * fN;
+  // Con el entorno del cielo en los materiales la hemisférica solo rellena un poco: si
+  // no, la luz difusa se contaba dos veces y el barco salía lavado.
+  hemiFlot.intensity = reflHemi.intensity = 0.35 * fN;
   // El sol que ilumina barco y boya: misma transmitancia que la de los shaders
   // (transSolJS), en color e intensidad, normalizada a la de mediodía.
   const Ts = transSolJS(0, sunDir.y);
@@ -6236,6 +6266,8 @@ function frame(){
   }
 
   pasoSimLocal(dtEsc);
+  entorno.t += dt;
+  if (entorno.t > 2 && P.flotadores) actualizaEntorno();
   pintaReflejo();
   composer.render();
   camera.position.y -= alzado;

@@ -4043,7 +4043,7 @@ function muestreaAltura(x, z, conEstela){
   let h = alturaOleajeCPU(x, z);
   if ((conEstela === undefined || conEstela) && !P.interaccion)
     h += estelaJS(x, z, estadoBarco.x, estadoBarco.z, estadoBarco.dx, estadoBarco.dz,
-                  estadoBarco.vel, P.flotadores ? P.intensidadEstela : 0, RADIO_BARCO);
+                  estadoBarco.vel, P.flotadores ? P.intensidadEstela : 0, radioDerrota());
   return h;
 }
 
@@ -4717,6 +4717,9 @@ const estadoBarco = { ang: 0.6, x: 0, z: -30, dx: 0, dz: 1, vel: P.velBarco, nud
 // Derrota dentro de la zona de simulación local (128 m alrededor de donde mira la
 // cámara por defecto), para que la estela sea la simulada y no la analítica.
 const CENTRO_BARCO = { x: 0, z: -5 }, RADIO_BARCO = 40;
+// Radio de la derrota para la estela analítica: la lancha va en círculo; el velero en
+// bordadas y tramos rectos, que se aproximan como recta (0).
+const radioDerrota = () => (tipoBarco && tipoBarco.velas) ? 0 : RADIO_BARCO;
 
 // Apoya un flotador sobre el mar: arfada al centro y cabeceo/balanceo por
 // diferencias proa-popa y entre costados, todo suavizado para no vibrar. `d` es la
@@ -4834,17 +4837,55 @@ function velasParaSombra(tipo, e){
   wu.uVelaB.value[2].set(a.clew.x, a.clew.y, a.clew.z * lado).applyMatrix4(m);
 }
 
+/* Derrota del velero. En un círculo fijo pasaba proa al viento en cada vuelta y se
+   quedaba medio minuto a 0.8 m/s con las velas flameando. Ahora sigue un punto que
+   gira por el mismo círculo pero con piloto de vela: si el rumbo al punto cae dentro
+   del sector prohibido (menos de 45° del viento) navega de ceñida en la amura en que
+   va, y vira cuando la ceñida de la otra amura apunta claramente mejor (histéresis de
+   30°). El giro está limitado a 12°/s, así la virada lleva al barco por la proa al
+   viento unos segundos con la inercia que traía, como una virada real. */
+function rumboVelero(dt){
+  const e = estadoBarco;
+  const rv = P.direccionViento * PI / 180;
+  const ax = -Math.cos(rv), az = -Math.sin(rv);            // de donde viene el viento
+  const rx = e.x - CENTRO_BARCO.x, rz = e.z - CENTRO_BARCO.z;
+  const aObj = Math.atan2(rz, rx) + 0.45;                  // punto adelantado en el círculo
+  const tx = CENTRO_BARCO.x + Math.cos(aObj) * RADIO_BARCO - e.x;
+  const tz = CENTRO_BARCO.z + Math.sin(aObj) * RADIO_BARCO - e.z;
+  const hDes = Math.atan2(tz, tx), hViento = Math.atan2(az, ax);
+  const dif = a => Math.atan2(Math.sin(a), Math.cos(a));
+  const LIM = 45 * PI / 180;
+  let h = hDes;
+  if (Math.abs(dif(hDes - hViento)) < LIM){
+    const hA = hViento + LIM, hB = hViento - LIM;          // ceñida en cada amura
+    const dA = Math.abs(dif(hDes - hA)), dB = Math.abs(dif(hDes - hB));
+    if (e.amura === undefined) e.amura = dA < dB ? 1 : -1;
+    const actual = e.amura > 0 ? dA : dB, otra = e.amura > 0 ? dB : dA;
+    if (otra + 30 * PI / 180 < actual) e.amura = -e.amura;
+    h = e.amura > 0 ? hA : hB;
+  } else e.amura = dif(hDes - hViento) > 0 ? 1 : -1;
+  const hAct = Math.atan2(e.dz, e.dx);
+  const maxGiro = 12 * PI / 180 * dt;
+  const hNuevo = hAct + Math.max(-maxGiro, Math.min(maxGiro, dif(h - hAct)));
+  e.dx = Math.cos(hNuevo); e.dz = Math.sin(hNuevo);
+}
+
 function actualizaBarco(dt){
   const tipo = tipoBarco, e = estadoBarco;
   let giro = 0;
-  if (tipo.velas) giro = navegaVelero(tipo, dt);
-  else { e.vel = P.velBarco; barco.userData.escora = 0; }
+  if (tipo.velas){
+    if (dt > 0) rumboVelero(dt);
+    giro = navegaVelero(tipo, dt);
+    e.x += e.dx * e.vel * dt; e.z += e.dz * e.vel * dt;
+  } else {
+    e.vel = P.velBarco; barco.userData.escora = 0;
+    e.ang += (e.vel / RADIO_BARCO) * dt;
+    const a = e.ang;
+    e.x = CENTRO_BARCO.x + Math.cos(a) * RADIO_BARCO;
+    e.z = CENTRO_BARCO.z + Math.sin(a) * RADIO_BARCO;
+    e.dx = -Math.sin(a); e.dz = Math.cos(a);
+  }
   e.nudos = +(e.vel * 1.9438).toFixed(1);
-  e.ang += (e.vel / RADIO_BARCO) * dt;
-  const a = e.ang;
-  e.x = CENTRO_BARCO.x + Math.cos(a) * RADIO_BARCO;
-  e.z = CENTRO_BARCO.z + Math.sin(a) * RADIO_BARCO;
-  e.dx = -Math.sin(a); e.dz = Math.cos(a);
   // El casco apunta con el abatimiento; la derrota (y la estela) siguen el círculo.
   const c = Math.cos(giro), s = Math.sin(giro);
   posaFlotador(barco, e.x, e.z, e.dx * c + e.dz * s, -e.dx * s + e.dz * c, tipo.dFlot, dt, tipo.dLat);
@@ -6056,7 +6097,7 @@ function frame(){
   gotasMesh.visible = P.flotadores;
   waterUniforms.uEstelaA.value.set(estadoBarco.x, estadoBarco.z, estadoBarco.dx, estadoBarco.dz);
   waterUniforms.uEstelaB.value.set(estadoBarco.vel, P.flotadores ? P.intensidadEstela * tipoBarco.factorEstela : 0,
-                                   RADIO_BARCO, tipoBarco.reguero);
+                                   radioDerrota(), tipoBarco.reguero);
   solFlot.position.set(estadoBarco.x + sunDir.x * 80, Math.max(sunDir.y, 0.05) * 80,
                        estadoBarco.z + sunDir.z * 80);
   solFlot.target.position.set(estadoBarco.x, 0, estadoBarco.z);

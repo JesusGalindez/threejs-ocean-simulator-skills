@@ -1,0 +1,2518 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Océano FFT — Tessendorf</title>
+<style>
+  :root{
+    --ink: #e6edf3;
+    --ink-dim: #8fa3b0;
+    --panel: rgba(9,17,24,0.72);
+    --line: rgba(255,255,255,0.10);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;background:#04080c;overflow:hidden}
+  canvas{display:block}
+
+  #hud{
+    position:fixed; left:16px; bottom:16px; z-index:10;
+    font:400 12px/1.5 ui-sans-serif,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    color:var(--ink-dim);
+    background:var(--panel);
+    border:1px solid var(--line);
+    border-radius:10px;
+    padding:10px 13px;
+    backdrop-filter:blur(14px);
+    -webkit-backdrop-filter:blur(14px);
+    max-width:min(340px, calc(100vw - 32px));
+    pointer-events:none;
+  }
+  #hud b{color:var(--ink); font-weight:600; letter-spacing:.2px}
+  #hud .row{display:flex; gap:14px; margin-top:6px; font-variant-numeric:tabular-nums}
+  #hud .row span{white-space:nowrap}
+  #hud .hint{margin-top:7px; font-size:11px; opacity:.72}
+
+  #boot{
+    position:fixed; inset:0; z-index:50; display:grid; place-items:center;
+    background:#04080c; color:var(--ink);
+    font:400 14px/1.6 ui-sans-serif,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    text-align:center; padding:24px;
+  }
+  #boot p{max-width:44ch; color:var(--ink-dim)}
+  .lil-gui{ --background-color: rgba(9,17,24,0.78); --widget-color: rgba(255,255,255,0.09);
+            --focus-color: rgba(255,255,255,0.16); --number-color:#7fd0ff; --string-color:#8fe3b0;
+            backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+  .lil-gui.root{ max-height: calc(100vh - 24px); }
+  @media (max-width:640px){ #hud{font-size:11px; padding:8px 10px} }
+</style>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+
+<div id="boot"><div>
+  <div style="font-size:15px;margin-bottom:8px">Preparando el mar…</div>
+  <p>Espectro de Elfouhaily, transformada rápida de Fourier en GPU y tres cascadas de escala.</p>
+</div></div>
+
+<div id="hud" hidden>
+  <b>Océano FFT</b> · Tessendorf en GPU
+  <div class="row">
+    <span id="hFps">— fps</span>
+    <span id="hRes">—</span>
+    <span id="hHs">—</span>
+  </div>
+  <div class="hint">Arrastra para orbitar · rueda para acercar · <b>H</b> oculta los controles</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import GUI from 'three/addons/libs/lil-gui.module.min.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+/* =========================================================================
+   OCÉANO FFT  —  Simulación espectral de oleaje (Tessendorf 2001)
+   -------------------------------------------------------------------------
+   h(x,t) = Σ_k  ĥ(k,t) e^{i k·x}          (IDFT sin normalizar)
+   ĥ(k,t) = ĥ0(k) e^{ iω(k)t } + ĥ0*(-k) e^{-iω(k)t}
+   ĥ0(k)  = (ξr + i ξi) · sqrt(S(k)/2) · Δk      ξ ~ N(0,1)
+   ω(k)   = sqrt( g·|k|·tanh(|k|·D) )      (dispersión con profundidad finita)
+   D(x,t) = Σ_k  -i (k/|k|) ĥ(k,t) e^{i k·x}     (desplazamiento horizontal)
+
+   Todo se resuelve con 2 IFFT complejas 2D por cascada, empaquetando dos
+   campos reales en una sola transformada (ambos tienen simetría hermítica).
+   ========================================================================= */
+
+const PI = Math.PI;
+
+/* ---------------------------------------------------------------- Renderer */
+const renderer = new THREE.WebGLRenderer({ antialias:true, powerPreference:'high-performance', stencil:false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const gl = renderer.getContext();
+const isGL2 = (typeof WebGL2RenderingContext !== 'undefined') && (gl instanceof WebGL2RenderingContext);
+const canRenderFloat = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
+const canFilterFloat = !!gl.getExtension('OES_texture_float_linear');
+
+if (!isGL2 || !canRenderFloat){
+  document.getElementById('boot').innerHTML =
+    '<div><div style="font-size:15px;margin-bottom:8px">Esta simulación necesita WebGL2 con texturas de coma flotante</div>' +
+    '<p>Tu navegador o GPU no las expone. Prueba en Chrome, Edge o Firefox de escritorio.</p></div>';
+  throw new Error('WebGL2 float render targets no disponibles');
+}
+
+const RT_TYPE = canFilterFloat ? THREE.FloatType : THREE.HalfFloatType;
+const MAX_ANISO = renderer.capabilities.getMaxAnisotropy();
+
+// Ganancia interna: mantiene los coeficientes espectrales lejos del rango
+// subnormal de half-float. Se divide de vuelta al ensamblar.
+const GAIN = 100.0;
+
+/* ------------------------------------------------------------- Parámetros */
+const P = {
+  // Simulación
+  resolucion: 256,
+  cascadas: 3,
+  velocidadViento: 12.0,
+  direccionViento: 45,
+  alineacion: 4.0,
+  contraviento: 0.10,
+  madurez: 0.84,
+  escalaAltura: 1.0,
+  choppiness: 1.30,
+  ruptura: 0.0,
+  umbralRuptura: 0.75,
+  rocio: 0.0,
+  umbralRocio: 0.8,
+
+  // Flotación y estela (§4.6)
+  flotadores: true,
+  velBarco: 7.0,
+  intensidadEstela: 0.8,
+  profundidad: 320,
+  corteOndaCorta: 0.03,
+  escalaTiempo: 1.0,
+  semilla: 17,
+  pausa: false,
+
+  // Cascadas
+  parche0: 1200, parche1: 180, parche2: 30,
+  corteLambda1: 50, corteLambda2: 3.2,
+  peso0: 1.0, peso1: 1.0, peso2: 1.0,
+
+  // Espuma
+  umbralJacobiano: 0.86,
+  ganancia: 1.2,
+  disipacion: 0.35,
+  derivaEspuma: 0.3,
+  corteEspuma: 1.0,
+  espumaGrano: 0.6,
+  espumaDetalle: 0.30,
+  suavidadEspuma: 0.55,
+  opacidadEspuma: 0.92,
+
+  // Mar de fondo (swell)
+  swellAltura: 1.2,
+  swellPeriodo: 13,
+  swellDireccion: 200,
+  swellDispersion: 34,
+  swellAncho: 0.16,
+
+  // Nubes
+  nubesCobertura: 0.42,
+  nubesDensidad: 1.0,
+  nubesAltura: 1900,
+  nubesEscala: 1.0,
+  nubesVelocidad: 1.0,
+  nubesCirros: 0.30,
+  sombraNubes: 1.0,
+  resolucionCielo: 1024,
+
+  // Bloom
+  bloom: 0.55,
+  bloomUmbral: 5.0,
+  bloomRadio: 0.45,
+  discoSolar: 24,
+
+  // Cielo
+  elevacionSol: 11,
+  azimutSol: 42,
+  turbidez: 4.0,
+  rayleigh: 2.2,
+  mie: 0.006,
+  mieG: 0.82,
+  exposicion: 0.62,
+
+  // Agua
+  colorProfundo: '#04202c',
+  colorDispersion: '#0e7f6c',
+  colorEspuma: '#e9f3ff',
+  colorSol: '#fff1dc',
+  subsuperficie: 1.0,
+  rugosidad: 0.075,
+  especular: 1.0,
+  reflectividad: 1.0,
+  fuerzaNormales: 1.0,
+  niebla: 0.00013,
+  tipoAgua: 'II',
+  profundidadOptica: 8,
+  varianzaSubMalla: 1.0,
+
+  // Vista
+  fov: 55,
+  malla: false,
+  vista: 'final',
+  autoRotar: false,
+};
+
+/* --------------------------------------------------------------- Escena */
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(P.fov, innerWidth/innerHeight, 0.5, 20000);
+camera.position.set(0, 14, 85);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 6, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 6;
+controls.maxDistance = 2500;
+controls.maxPolarAngle = PI * 0.5;
+controls.autoRotateSpeed = 0.35;
+
+/* ============================ GLSL compartido ============================ */
+
+const COMMON = /* glsl */`
+const float PI = 3.141592653589793;
+const float G  = 9.81;
+vec2 cmul(vec2 a, vec2 b){ return vec2(a.x*b.x - a.y*b.y, a.x*b.y + a.y*b.x); }
+`;
+
+const QUAD_VERT = /* glsl */`
+varying vec2 vUv;
+void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
+`;
+
+/* Cielo analítico tipo Preetham. Compartido por la cúpula y por el reflejo
+   del agua, así el mar refleja exactamente el cielo que ves. */
+const SKY_GLSL = /* glsl */`
+uniform float uTurbidity, uRayleigh, uMie, uMieG;
+uniform vec3  uSunDir;
+
+const vec3  SKY_UP = vec3(0.0, 1.0, 0.0);
+const vec3  BETA_R = vec3(5.804542996261093e-6, 1.3562911419845635e-5, 3.0265902468824876e-5);
+const vec3  MIE_K  = vec3(1.8399918514433978e14, 2.7798023919660528e14, 4.0790479543861094e14);
+const float RAY_ZENITH = 8.4e3;
+const float MIE_ZENITH = 1.25e3;
+const float SUN_E   = 1000.0;
+const float CUTOFF  = 1.6110731556870734;
+const float STEEP   = 1.5;
+
+float sunIntensity(float z){
+  z = clamp(z, -1.0, 1.0);
+  return SUN_E * max(0.0, 1.0 - exp(-((CUTOFF - acos(z)) / STEEP)));
+}
+float rayleighPhase(float c){ return (3.0/(16.0*PI)) * (1.0 + c*c); }
+float hgPhase(float c, float g){
+  float g2 = g*g;
+  return (1.0/(4.0*PI)) * ((1.0-g2) / pow(max(1.0 - 2.0*g*c + g2, 1e-4), 1.5));
+}
+
+vec3 skyRadiance(vec3 dir, float sunDiskAmount){
+  vec3 sun = normalize(uSunDir);
+  float sunE    = sunIntensity(dot(sun, SKY_UP));
+  float sunfade = smoothstep(-0.06, 0.30, sun.y);
+
+  float rc = max(uRayleigh - (1.0 - sunfade), 0.02);
+  vec3 betaR = BETA_R * rc;
+  vec3 betaM = 0.434 * ((0.2 * uTurbidity) * 1e-17) * MIE_K * uMie;
+
+  float zenith = acos(max(0.0, dot(SKY_UP, dir)));
+  float denom  = cos(zenith) + 0.15 * pow(93.885 - (zenith * 180.0 / PI), -1.253);
+  // La masa de aire de tierra plana diverge al horizonte y deja el scattering
+  // totalmente extinguido en todos los canales: el horizonte sale blanco por
+  // construcción. Se acota la profundidad óptica (aproximación habitual que
+  // ignora curvatura y refracción); solo afecta a elevaciones bajas.
+  float inv    = min(1.0 / max(denom, 1e-4), 12.0);
+  vec3  Fex    = exp(-(betaR * RAY_ZENITH * inv + betaM * MIE_ZENITH * inv));
+
+  float cosT = dot(dir, sun);
+  vec3 bRT = betaR * rayleighPhase(cosT * 0.5 + 0.5);
+  vec3 bMT = betaM * hgPhase(cosT, uMieG);
+  vec3 sumB = max(betaR + betaM, vec3(1e-12));
+
+  vec3 Lin = pow(sunE * ((bRT + bMT) / sumB) * (1.0 - Fex), vec3(1.5));
+  Lin *= mix(vec3(1.0),
+             pow(sunE * ((bRT + bMT) / sumB) * Fex, vec3(0.5)),
+             clamp(pow(1.0 - dot(SKY_UP, sun), 5.0), 0.0, 1.0));
+
+  vec3 L0 = vec3(0.1) * Fex;
+  L0 += (sunE * 19000.0 * Fex) * smoothstep(0.99995, 0.99997, cosT) * sunDiskAmount;
+
+  vec3 tex = (Lin + L0) * 0.04 + vec3(0.0, 0.0003, 0.00075);
+  // La compresión con sol alto se aplica solo a la luminancia: elevar cada canal
+  // por separado lavaba el matiz hacia el blanco (era el horizonte lechoso).
+  vec3 t = max(tex, vec3(0.0));
+  float lum = dot(t, vec3(0.299, 0.587, 0.114));
+  float lc = pow(lum, 1.0 / (1.2 + 1.2 * sunfade));
+  return t * (lc / max(lum, 1e-4));
+}
+
+/* ------------------------------- Nubes -------------------------------- */
+uniform float uCloudCover, uCloudDensity, uCloudHeight, uCloudScale, uCirrus;
+uniform vec2  uCloudDrift;
+
+float hash12(vec2 p){
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash12(i),               hash12(i + vec2(1.0, 0.0)), u.x),
+             mix(hash12(i + vec2(0.0,1.0)), hash12(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+const mat2 ROT = mat2(0.86, 0.50, -0.50, 0.86);
+float fbm5(vec2 p){
+  float v = 0.0, a = 0.5;
+  v += a * vnoise(p); p = ROT * p * 2.02 + 7.3; a *= 0.5;
+  v += a * vnoise(p); p = ROT * p * 2.02 + 7.3; a *= 0.5;
+  v += a * vnoise(p); p = ROT * p * 2.02 + 7.3; a *= 0.5;
+  v += a * vnoise(p); p = ROT * p * 2.02 + 7.3; a *= 0.5;
+  v += a * vnoise(p);
+  return v * 1.03;
+}
+float fbm3(vec2 p){
+  float v = 0.0, a = 0.5;
+  v += a * vnoise(p); p = ROT * p * 2.11 + 3.1; a *= 0.5;
+  v += a * vnoise(p); p = ROT * p * 2.11 + 3.1; a *= 0.5;
+  v += a * vnoise(p);
+  return v * 1.15;
+}
+
+/* Capa plana de cúmulos + velo de cirros, proyectada sobre la dirección de
+   vista. Devuelve (color, cobertura). */
+vec4 cloudColor(vec3 dir){
+  if (dir.y < 0.004 || (uCloudCover <= 0.001 && uCirrus <= 0.001)) return vec4(0.0);
+  vec3 sun = normalize(uSunDir);
+  float sc = 0.0007 / max(uCloudScale, 0.05);
+
+  float t  = uCloudHeight / dir.y;
+  vec2  p  = dir.xz * t * sc + uCloudDrift;
+
+  float n = fbm5(p);
+  float a = smoothstep(1.0 - uCloudCover, 1.0 - uCloudCover + 0.20, n) * uCloudDensity;
+
+  float ai = 0.0;
+  if (uCirrus > 0.001){
+    vec2 q = dir.xz * (t * 2.6) * (sc * 0.35) + uCloudDrift * 1.9;
+    q.y *= 0.16;
+    ai = smoothstep(0.50, 0.86, fbm3(q)) * uCirrus;
+  }
+
+  // Cerca del horizonte la proyección se dispara y el ruido se aliasea, así que
+  // el detalle se funde hacia la cobertura media en vez de hacia cero: un manto
+  // no se abre al llegar al horizonte, se cierra.
+  float lejos = smoothstep(0.07, 0.012, dir.y);
+  a  = mix(a,  uCloudCover * uCloudDensity, lejos);
+  ai = mix(ai, uCirrus * 0.5, lejos);
+
+  float alpha = clamp(a + ai * (1.0 - a), 0.0, 1.0);
+
+  // Camino óptico: de canto se atraviesa más capa, así que tapa más
+  float camino = clamp(0.30 / max(dir.y, 0.015), 1.0, 2.0);
+  alpha = 1.0 - pow(1.0 - alpha, camino);
+  if (alpha < 0.002) return vec4(0.0);
+
+  // Autosombra: compara la densidad aquí con la que hay hacia el sol
+  float toward = fbm5(p + normalize(sun.xz + 1e-5) * 0.6);
+  float shade  = mix(clamp(0.55 + 1.7 * (n - toward), 0.0, 1.0), 0.5, lejos);
+
+  vec3 sunLit = skyRadiance(normalize(sun + vec3(0.0, 0.04, 0.0)), 0.0);
+  vec3 amb    = skyRadiance(SKY_UP, 0.0);
+
+  // Borde plateado: dispersión hacia adelante en los bordes finos
+  float rim = (1.0 - a) * pow(max(dot(dir, sun), 0.0), 7.0) * 1.5;
+
+  // Transmitancia por espesor: sin esto un cielo cubierto sale blanco en vez
+  // de plomizo, que era justo lo que fallaba en el preajuste de temporal.
+  float trans = exp(-2.4 * uCloudDensity * alpha);
+  vec3 col = (mix(amb * 0.50, sunLit * 1.25, shade) + sunLit * rim) * (0.22 + 0.78 * trans);
+  col = mix(col, sunLit * 1.05 + amb * 0.45, clamp(ai * 0.75, 0.0, 1.0));
+  return vec4(col, alpha);
+}
+
+/* Cielo completo. rgb = radiancia, a = transmitancia (para ocluir el sol). */
+vec4 skyFull(vec3 dir){
+  vec3 base = skyRadiance(dir, 0.0);
+  vec4 c = cloudColor(dir);
+  return vec4(mix(base, c.rgb, c.a), 1.0 - c.a);
+}
+`;
+
+/* Muestreo del cielo ya horneado. Mapa equirrectangular con v = sqrt(dir.y),
+   que concentra resolución donde importa: el horizonte. */
+const SKY_SAMPLE = /* glsl */`
+uniform sampler2D uSkyTex;
+uniform vec3 uSunDir;
+uniform vec2 uSkyLod;   // x = ancho del mapa en téxeles, y = nivel de mipmap máximo
+const float SUN_COS = 0.999956676946448;
+vec2 skyUv(vec3 d){
+  return vec2(atan(d.z, d.x) * (0.5 / PI) + 0.5, sqrt(clamp(d.y, 0.0, 1.0)));
+}
+vec4 skySample(vec3 d){ return texture2D(uSkyTex, skyUv(d)); }
+vec4 skySampleLod(vec3 d, float lod){ return textureLod(uSkyTex, skyUv(d), lod); }
+/* Nivel de mipmap que iguala el ancho del lóbulo GGX (del orden de alfa
+   radianes) al tamaño angular de un téxel del mapa, que en azimut vale
+   2π/ancho. Sin esto el reflejo del cielo es siempre un espejo perfecto por
+   muy ancho que sea el lóbulo especular: dos BRDF distintas en el mismo
+   píxel. El filtrado vertical se queda corto cerca del horizonte porque el
+   mapeo v = sqrt(dir.y) concentra resolución justo ahí; se acepta. */
+float skyLod(float alfa){
+  return clamp(log2(max(alfa, 1e-4) * uSkyLod.x / PI), 0.0, uSkyLod.y);
+}
+`;
+
+/* ---------------- Paso 1: espectro inicial ĥ0(k) y ĥ0*(-k) --------------- */
+const H0_FRAG = COMMON + /* glsl */`
+varying vec2 vUv;
+uniform float uN, uL, uWind, uAlign, uBack, uSuppress, uSeed, uHeight, uOmega, uAmp;
+uniform float uKmin, uKmax, uDirNorm;
+const float KM = 363.0;   // número de onda del mínimo capilar-gravitatorio
+const float CM = 0.23;    // celeridad mínima (m/s)
+uniform float uSwellA, uSwellKp, uSwellW, uSwellN;
+uniform vec2  uWindDir, uSwellDir;
+
+float hash13(vec3 p3){
+  p3 = fract(p3 * 0.1031);
+  p3 += dot(p3, p3.zyx + 31.32);
+  return fract((p3.x + p3.y) * p3.z);
+}
+vec2 gauss2(vec2 n){
+  float u0 = clamp(hash13(vec3(n, uSeed)), 1e-6, 1.0);
+  float u1 = hash13(vec3(n, uSeed + 41.7));
+  float r  = sqrt(-2.0 * log(u0));
+  float th = 2.0 * PI * u1;
+  return vec2(r * cos(th), r * sin(th));
+}
+
+// Espectro direccional de Elfouhaily, limitado en banda para la cascada.
+/* Mar de fondo: banda estrecha en |k| alrededor del pico y muy concentrada en
+   dirección. El ancho se limita a ~1.3 celdas de la rejilla porque un pico más
+   fino que Δk caería entre modos y se aliasearía. */
+float swellShape(vec2 k, float kl){
+  if (uSwellA <= 0.0) return 0.0;
+  float w   = max(uSwellW, 1.3 * (2.0 * PI / uL));
+  float rel = (kl - uSwellKp) / w;
+  if (abs(rel) > 4.0) return 0.0;
+  float d = dot(k / kl, uSwellDir);
+  if (d <= 0.0) return 0.0;
+  return exp(-0.5 * rel * rel) * pow(d, uSwellN) / kl;
+}
+
+// Espectro unificado de Elfouhaily (1997), limitado en banda para la cascada.
+// Se publica como curvatura B(k): el espectro de elevación es B/k⁴. La cola de
+// alta frecuencia decae ~k^-3.5 (medido) en vez de k^-4 (Phillips 1958), y el
+// término B_h modela el rango capilar: mejores pendientes cortas, mejor glitter.
+// Validado en Node antes de tocar el shader: sobre la rejilla discreta da
+// Hs = 0.98/2.20/6.11/14.07 m a V = 8/12/20/30 (tabla §1: 1.00/2.24/6.17/13.94).
+// La direccionalidad es la artística del proyecto (alineación/contraviento), no
+// la Δ del artículo: es lo validado y conserva los controles y los preajustes.
+float spectrum(vec2 k){
+  float kk = dot(k, k);
+  if (kk < 1e-12) return 0.0;
+  float kl = sqrt(kk);
+  if (kl < uKmin || kl > uKmax) return 0.0;
+
+  float U = max(uWind, 0.5);
+  float Cd = (0.8 + 0.065 * U) * 1e-3;
+  float us = U * sqrt(Cd);
+  float kp = G * uOmega * uOmega / (U * U);
+  float cp = U / uOmega;
+  float c = sqrt(G / kl * (1.0 + kk / (KM * KM)));
+
+  float gam = uOmega < 1.0 ? 1.7 : 1.7 + 6.0 * log(uOmega) / log(10.0);
+  float sig = 0.08 * (1.0 + 4.0 / (uOmega * uOmega * uOmega));
+  float sq = sqrt(kl / kp);
+  float Jp = pow(gam, exp(-((sq - 1.0) * (sq - 1.0)) / (2.0 * sig * sig)));
+  float Fp = exp(-1.25 * (kp / kl) * (kp / kl)) * Jp * exp(-uOmega / sqrt(10.0) * (sq - 1.0));
+  float Bl = 0.5 * 0.006 * sqrt(uOmega) * (cp / c) * Fp;
+  float am = 0.01 * (1.0 + 3.0 * log(max(us / CM, 1e-3)));
+  float Bh = 0.5 * am * (CM / c) * Jp * exp(-0.25 * (kl / KM - 1.0) * (kl / KM - 1.0))
+           * exp(-1.25 * (kp / kl) * (kp / kl)); // bajo el pico no hay capilares
+  // uAmp calibra la energía total contra la ley de mar desarrollado (ver JS).
+  float s = uAmp * (Bl + Bh) / (kk * kk);
+
+  // Reparto direccional Φ(k,φ), normalizado a ∫Φ dφ = 1. Antes no lo estaba y la
+  // energía total dependía de los controles: mover la alineación de 0.5 a 12 cambiaba
+  // Hs un 86 % al mismo viento, y el contraviento un 41 %. Un reparto direccional
+  // redistribuye, no crea ni destruye. uDirNorm = ∫|cosφ|^alineación·(contraviento en
+  // la mitad de sotavento) dφ, calculado en JS (ver normDireccion).
+  // La mezcla hacia isótropo la gobierna Δ(k) de Elfouhaily: ≈1 en el pico (mar
+  // peinado, como hasta ahora) y ≈0.17 en el rango medio (rizado abierto). Las dos
+  // partes integran 1 por separado, así que la mezcla no toca la energía.
+  float d = dot(k / kl, uWindDir);
+  float art = pow(abs(d), uAlign);
+  if (d < 0.0) art *= uBack;
+  float arg = min(0.1732868 + 4.0 * pow(c / cp, 2.5) + (0.13 * us / CM) * pow(CM / c, 2.5), 20.0);
+  float Dl = tanh(arg);
+  s *= Dl * (art / uDirNorm) + (1.0 - Dl) * (0.5 / PI);
+  s *= exp(-kk * uSuppress * uSuppress); // corte de capilares
+
+  s += uSwellA * swellShape(k, kl);      // mar de fondo, sumado al viento
+  return s;
+}
+
+void main(){
+  vec2 idx = floor(gl_FragCoord.xy);
+  vec2 n   = idx - uN * 0.5;
+  float dk = 2.0 * PI / uL;
+  vec2  k  = n * dk;
+
+  // La fila de Nyquist (n = -N/2) no tiene pareja -n dentro del dominio, así que
+  // no puede cumplir la simetría hermítica. Se anula entera y la IFFT sale real.
+  if (n.x < -uN * 0.5 + 0.5 || n.y < -uN * 0.5 + 0.5){
+    gl_FragColor = vec4(0.0);
+    return;
+  }
+
+  // ĥ0 = (ξr + iξi)·½·sqrt(S)·Δk   ⇒   Var[h] = Σ S(k)Δk²  (Hs = 4σ)
+  float a0 = sqrt(max(spectrum( k), 0.0)) * 0.5 * dk * uHeight * ${GAIN.toFixed(1)};
+  float a1 = sqrt(max(spectrum(-k), 0.0)) * 0.5 * dk * uHeight * ${GAIN.toFixed(1)};
+
+  vec2 h0k  = gauss2( n) * a0;
+  vec2 h0mk = gauss2(-n) * a1;
+
+  gl_FragColor = vec4(h0k.x, h0k.y, h0mk.x, -h0mk.y); // rg = ĥ0(k), ba = conj(ĥ0(-k))
+}
+`;
+
+/* ------------- Paso 2: evolución temporal + empaquetado complejo --------- */
+const SPECTRUM_FRAG = COMMON + /* glsl */`
+varying vec2 vUv;
+uniform sampler2D uH0;
+uniform float uN, uL, uTime, uDepth, uOutput;
+
+void main(){
+  vec2 idx = floor(gl_FragCoord.xy);
+  vec2 n   = idx - uN * 0.5;
+  vec2 k   = n * (2.0 * PI / uL);
+  float kl = max(length(k), 1e-6);
+
+  float w = sqrt(G * kl * tanh(min(kl * uDepth, 20.0)));
+  float c = cos(w * uTime), s = sin(w * uTime);
+
+  vec4 h0 = texture2D(uH0, vUv);
+  vec2 hk = cmul(h0.xy, vec2(c, s)) + cmul(h0.zw, vec2(c, -s));
+  vec2 nih = vec2(hk.y, -hk.x);           // -i·ĥ
+
+  if (uOutput < 0.5){
+    vec2 dx = nih * (k.x / kl);           // empaqueta  ĥ + i·D̂x
+    gl_FragColor = vec4(hk.x - dx.y, hk.y + dx.x, 0.0, 1.0);
+  } else {
+    vec2 dz = nih * (k.y / kl);           // empaqueta  D̂z
+    gl_FragColor = vec4(dz.x, dz.y, 0.0, 1.0);
+  }
+}
+`;
+
+/* ------------------- Paso 3: mariposa Cooley–Tukey radix-2 --------------- */
+const BUTTERFLY_FRAG = COMMON + /* glsl */`
+varying vec2 vUv;
+uniform sampler2D uButterfly, uSrc;
+uniform float uStage, uStages, uN, uVertical;
+
+void main(){
+  vec2 xy = floor(gl_FragCoord.xy);
+  vec4 d; vec2 p, q;
+  float sx = (uStage + 0.5) / uStages;
+
+  if (uVertical < 0.5){
+    d = texture2D(uButterfly, vec2(sx, (xy.x + 0.5) / uN));
+    p = texture2D(uSrc, vec2((d.z + 0.5) / uN, (xy.y + 0.5) / uN)).rg;
+    q = texture2D(uSrc, vec2((d.w + 0.5) / uN, (xy.y + 0.5) / uN)).rg;
+  } else {
+    d = texture2D(uButterfly, vec2(sx, (xy.y + 0.5) / uN));
+    p = texture2D(uSrc, vec2((xy.x + 0.5) / uN, (d.z + 0.5) / uN)).rg;
+    q = texture2D(uSrc, vec2((xy.x + 0.5) / uN, (d.w + 0.5) / uN)).rg;
+  }
+  gl_FragColor = vec4(p + cmul(d.xy, q), 0.0, 1.0);
+}
+`;
+
+/* ------- Paso 4: desplazamiento del espectro centrado + ensamblado ------- */
+const ASSEMBLE_FRAG = /* glsl */`
+varying vec2 vUv;
+uniform sampler2D uA, uB;
+uniform float uChoppy;
+
+void main(){
+  vec2 xy = floor(gl_FragCoord.xy);
+  float perm = 1.0 - 2.0 * mod(xy.x + xy.y, 2.0);   // (-1)^(x+y): fftshift
+  vec2 a = texture2D(uA, vUv).xy * perm;            // (Dy, Dx)
+  vec2 b = texture2D(uB, vUv).xy * perm;            // (Dz,  ·)
+  float inv = 1.0 / ${GAIN.toFixed(1)};
+  // El desplazamiento horizontal va negado respecto a la altura. La transformada de
+  // este archivo resuelve la fase espacial con el signo contrario al del convenio de
+  // Tessendorf (la misma inversión que obligó a poner SIGNO_FASE = -1 en la altura de
+  // CPU), así que sin este signo el agua se aparta de las crestas en vez de apretarlas:
+  // se afilan los SENOS, y el jacobiano se pliega abajo. Medido: la correlación entre
+  // espuma y altura era -0.46, o sea la espuma sentada 1.6 sigma por debajo de la media.
+  gl_FragColor = vec4(-a.y * uChoppy * inv, a.x * inv, -b.x * uChoppy * inv, 1.0);
+}
+`;
+
+/* --------- Paso 5: derivadas, normales y espuma por jacobiano ----------- */
+const DERIV_FRAG = /* glsl */`
+varying vec2 vUv;
+uniform sampler2D uDisp, uPrev, uDispPrev;
+uniform vec2 uStokes;    // deriva de Stokes en uv de este frame (ya × dt/L)
+uniform float uAdvect;   // 0 = espuma fija en el téxel (comportamiento anterior)
+uniform float uN, uL, uThreshold, uGainF, uDecay, uDelta, uMomentos;
+
+void main(){
+  float t   = 1.0 / uN;
+  float e   = uL / uN;
+  float inv = 1.0 / (2.0 * e);
+
+  vec3 dl = texture2D(uDisp, vUv - vec2(t, 0.0)).xyz;
+  vec3 dr = texture2D(uDisp, vUv + vec2(t, 0.0)).xyz;
+  vec3 db = texture2D(uDisp, vUv - vec2(0.0, t)).xyz;
+  vec3 dt = texture2D(uDisp, vUv + vec2(0.0, t)).xyz;
+
+  float dxdx = (dr.x - dl.x) * inv, dydx = (dr.y - dl.y) * inv, dzdx = (dr.z - dl.z) * inv;
+  float dxdz = (dt.x - db.x) * inv, dydz = (dt.y - db.y) * inv, dzdz = (dt.z - db.z) * inv;
+
+  vec3 tx = vec3(1.0 + dxdx, dydx, dzdx);
+  vec3 tz = vec3(dxdz, dydz, 1.0 + dzdz);
+  vec3 nrm = normalize(cross(tz, tx));
+  vec2 slope = vec2(-nrm.x, -nrm.z) / max(nrm.y, 1e-2);
+
+  // Jacobiano del desplazamiento horizontal: J < 1 => la superficie se pliega
+  float J = (1.0 + dxdx) * (1.0 + dzdz) - dxdz * dzdx;
+  float fold = clamp(uThreshold - J, 0.0, 3.0);
+
+  // Segunda pasada (uMomentos = 1): momentos de segundo orden de la pendiente
+  // <sx²>, <sz²>, <sx·sz> para la rugosidad por varianza (ver WATER_FRAG).
+  // Es instantánea del desplazamiento actual, sin dependencia temporal.
+  // El canal .w, que estaba sin usar, lleva la espuma al cuadrado: con su media y la
+  // de la espuma —las dos salen del nivel superior del mipmap, que ya se genera— el
+  // agua deduce sola el umbral de cobertura sin ninguna tabla calibrada.
+  if (uMomentos > 0.5){
+    float fp = texture2D(uPrev, vUv).z;
+    gl_FragColor = vec4(slope.x * slope.x, slope.y * slope.y, slope.x * slope.y, fp * fp);
+    return;
+  }
+
+  // La espuma nace en la cresta pero el agua la arrastra: se lee el frame anterior
+  // desplazado por el flujo (orbital aproximado por diferencia finita del propio
+  // desplazamiento entre frames + deriva de Stokes a favor del viento). El dominio
+  // es periódico y los render targets repiten, así que el wrap es exacto.
+  float prev;
+  if (uAdvect > 0.5){
+    vec3 dc = texture2D(uDisp, vUv).xyz;
+    vec3 dp = texture2D(uDispPrev, vUv).xyz;
+    vec2 flujo = (dc.xz - dp.xz) / uL + uStokes;
+    prev = texture2D(uPrev, fract(vUv - flujo)).z;
+  } else {
+    prev = texture2D(uPrev, vUv).z;
+  }
+  float foam = clamp(max(prev - uDelta * uDecay, fold * uGainF), 0.0, 4.0);
+
+  gl_FragColor = vec4(slope, foam, J);
+}
+`;
+
+/* Copia directa entre render targets (para guardar el desplazamiento previo). */
+const COPY_FRAG = /* glsl */`
+varying vec2 vUv;
+uniform sampler2D uSrc;
+void main(){ gl_FragColor = texture2D(uSrc, vUv); }
+`;
+
+/* Rocío arrancado (§4.5): puntos en GPU con celda fija. Cada partícula tiene
+   una semilla; su base se reparte alrededor de la cámara y muestrea el
+   jacobiano J de la cascada intermedia en esa celda: solo vive donde J está
+   por debajo del umbral (cresta plegándose). Balística corta con arrastre del
+   viento, sin lecturas de vuelta a CPU. Con uCantidad=0 no pinta nada. */
+const ROCIO_VERT = /* glsl */`
+uniform sampler2D uDisp, uNorm;
+uniform float uParche, uTiempo, uCantidad, uUmbral, uVelViento, uPix;
+uniform vec2 uViento;
+uniform vec3 uFrente; // hacia dónde mira la cámara (para concentrar el rocío delante)
+attribute vec4 aSemilla;
+varying float vAlpha;
+void main(){
+  // Caja de 100 m centrada 30 m por delante de la cámara: con 2500 puntos y el
+  // ~5% de celdas vivas (J<0.75 en Temporal) quedan ~100 visibles cerca; antes
+  // la caja de 150 m centrada en la cámara los diluía y la mitad quedaba atrás.
+  vec3 base = vec3(cameraPosition.x + uFrente.x * 30.0 + (aSemilla.x - 0.5) * 100.0, 0.0,
+                   cameraPosition.z + uFrente.z * 30.0 + (aSemilla.y - 0.5) * 100.0);
+  vec2 uv = fract(base.xz / uParche);
+  vec3 desp = texture2D(uDisp, uv).xyz;
+  float J = texture2D(uNorm, uv).w;
+  float viva = step(aSemilla.z, uCantidad) * (1.0 - smoothstep(uUmbral, uUmbral + 0.15, J));
+  float vida = fract(uTiempo * (0.30 + 0.45 * aSemilla.w) + aSemilla.x * 7.31);
+  float v0 = (1.5 + 3.5 * aSemilla.y) * (0.45 + 0.55 * clamp(uVelViento / 26.0, 0.0, 1.3));
+  vec3 centro = base + desp;
+  vec3 pos = centro;
+  pos.y += v0 * vida * 2.0 - 4.9 * vida * vida * (1.0 + v0 * 0.15);
+  pos.xz += uViento * (vida * vida * uVelViento * 0.7 + vida * 0.8);
+  pos.xz += (aSemilla.yw - 0.5) * vida * 4.0;
+  // Nace en la cresta y muere al caer: sin esto parpadea al reciclarse.
+  vAlpha = viva * smoothstep(0.0, 0.12, vida) * (1.0 - smoothstep(0.45, 1.0, vida));
+  // Fuera de la superficie o bajo ella no pinta: evita puntos enterrados.
+  vAlpha *= step(centro.y - 0.5, pos.y);
+  vec4 mv = viewMatrix * vec4(pos, 1.0);
+  float dist = max(-mv.z, 1.0);
+  gl_PointSize = clamp((2.8 + 6.0 * aSemilla.w + vida * 9.0) * uPix / dist, 1.0, 42.0);
+  if (vAlpha <= 0.001) gl_PointSize = 0.0;
+  gl_Position = projectionMatrix * mv;
+}
+`;
+const ROCIO_FRAG = /* glsl */`
+varying float vAlpha;
+void main(){
+  vec2 q = gl_PointCoord - 0.5;
+  float d = length(q);
+  // Núcleo suave con bordes definidos (se evita smoothstep de bordes
+  // invertidos, que es comportamiento indefinido aunque funcione en la
+  // mayoría de GPUs). Alfa 0.8: en agua brillante a mediodía el rocío
+  // blanco aditivo necesita cuerpo para leerse (verificado en GPU).
+  float a = (1.0 - smoothstep(0.10, 0.5, d)) * vAlpha * 0.8;
+  if (a <= 0.002) discard;
+  gl_FragColor = vec4(vec3(0.88, 0.93, 0.97) * a, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
+/* ------------------------------- Agua ---------------------------------- */
+const WATER_VERT = /* glsl */`
+uniform sampler2D uDisp0, uDisp1, uDisp2;
+uniform sampler2D uNorm0, uNorm1, uNorm2; // su canal .w es el jacobiano J
+uniform vec2 uViento;       // dirección del viento (las olas rompen a favor)
+uniform float uRuptura;     // intensidad del labio (0 = apagado)
+uniform float uUmbralR;     // J por debajo del cual empieza el labio
+uniform vec4 uSizes;      // xyz = tamaño de parche, w = nº de cascadas
+uniform vec3 uWeights;
+uniform vec4 uEstelaA; // xz = posición del barco, zw = rumbo unitario
+uniform vec2 uEstelaB; // x = velocidad (m/s), y = amplitud
+uniform vec3 uMalla;   // x = N de la FFT, y = paso angular de la malla, z = nivel máximo
+uniform mat4 uInvVP;   // inversa de proyección·vista, para lanzar los vértices
+uniform float uRangoMax;
+
+/* Tamaño de celda de la malla proyectada a esa distancia. Un plano visto de canto
+   estira el paso radial como dist²/altura, no como dist: cerca del horizonte una
+   fila de píxeles abarca kilómetros. Ignorarlo deja el filtrado corto justo donde
+   más alias hay. */
+float pasoMalla(float dist){
+  float h = max(abs(cameraPosition.y), 0.5);
+  return max(dist, dist * dist / h) * uMalla.y;
+}
+
+/* Nivel de mipmap del desplazamiento: el que iguala la celda de la malla al téxel
+   de la cascada. Un vertex shader no tiene derivadas, así que sin esto siempre se
+   lee el nivel 0 y se acaban leyendo olas de 9 m sobre celdas de cientos de metros,
+   que es el hervido del horizonte. Lo que la malla no puede representar se filtra
+   en vez de aliasearse; su energía la recupera el sombreado por varianza de
+   pendiente (varM) y, más allá de la rejilla, uMssSub. */
+float lodMalla(float L, float dist){
+  float texel = L / uMalla.x;
+  return clamp(log2(max(pasoMalla(dist), texel) / texel), 0.0, uMalla.z);
+}
+varying vec3 vWorld;
+varying vec3 vDisp;
+varying vec2 vXZ;
+varying float vDist;
+varying vec2 vEstela; // pendiente de la estela (para inclinar la normal en el fragment)
+varying float vEspumaEstela;
+
+/* Espuma de la estela. Un barco a 7 m/s sin rastro blanco es un delator inmediato,
+   y el campo de espuma vive en el espacio del parche, que no sabe dónde está el
+   barco: se calcula aquí y se suma en el fragment. Dos partes — el reguero
+   turbulento que sale del casco y se apaga en ~45 m, y la espuma que se queda
+   en las crestas divergentes de la cuña. */
+float espumaEstela(vec2 xz){
+  if (uEstelaB.y <= 0.001) return 0.0;
+  float V = max(uEstelaB.x, 0.5);
+  vec2 R = xz - uEstelaA.xy;
+  float s = dot(R, uEstelaA.zw);
+  if (s > 1.0) return 0.0;
+  float atras = max(-s, 0.0);
+  float l = length(R - uEstelaA.zw * s);
+  float ancho = 1.6 + 0.035 * atras;
+  float reguero = (1.0 - smoothstep(ancho * 0.55, ancho, l)) / (1.0 + atras / 45.0);
+  float cuna = 0.364 * atras + 4.0;
+  float brazo = 1.0 - smoothstep(0.75, 1.05, l / max(cuna, 1e-3));
+  float fase = (9.81 / (V * V)) * (atras + (l * l) / max(atras * 2.0, 4.0));
+  float cresta = max(cos(fase), 0.0);
+  float arcos = brazo * cresta * cresta / (1.0 + atras / 70.0) * smoothstep(2.0, 12.0, atras);
+  return (reguero * 1.5 + arcos * 0.8) * uEstelaB.y * smoothstep(0.6, 3.0, V);
+}
+
+// Estela de Kelvin (§4.6): patrón estacionario en el marco del barco, cuña de
+// 19.47° con crestas transversales (λ = 2πV²/g) y divergentes aproximadas por
+// parábolas. Solo desplazamiento: las normales y la espuma no la incluyen
+// (limitación declarada; con amplitudes ≤0.5 m el error es menor que el de la
+// propia espuma). Con amplitud 0 no toca nada.
+float estelaKelvin(vec2 xz){
+  float V = max(uEstelaB.x, 0.5);
+  vec2 R = xz - uEstelaA.xy;
+  float s = dot(R, uEstelaA.zw);
+  if (s > 2.0) return 0.0;
+  float atras = max(-s, 0.0);
+  vec2 lat = R - uEstelaA.zw * s;
+  float l = length(lat);
+  float ancho = 0.364 * atras + 4.0;
+  // Más energía hacia los brazos de la V (como en la estela real: las crestas
+  // divergentes del borde mandan sobre la derrota central).
+  float brazo = l / max(ancho, 1e-3);
+  float dentro = (1.0 - smoothstep(0.55, 1.0, brazo)) * (0.45 + 0.55 * smoothstep(0.0, 0.5, brazo));
+  if (dentro <= 0.001) return 0.0;
+  float k = 9.81 / (V * V);
+  float fase = k * (atras + (l * l) / max(atras * 2.0, 4.0));
+  float decae = 1.0 / (1.0 + atras / 60.0);
+  float amp = uEstelaB.y * min(V * V * 0.004, 0.5);
+  return amp * dentro * dentro * decae * cos(fase);
+}
+
+void main(){
+  // Malla proyectada: el vértice llega en coordenadas de pantalla y se lanza contra
+  // el plano del agua, así que todos caen donde se ven. La malla radial anterior
+  // repartía los mismos vértices por 360° de azimut y 12 km de radio, y solo unos
+  // 6.000 caían en el encuadre — 49 píxeles por celda, incapaz de representar una
+  // ola de 23 cm ni a 20 m de la cámara aunque la cascada corta ya la tuviera.
+  vec2 ndc = position.xy * 2.0 - 1.0;
+  vec4 pa = uInvVP * vec4(ndc, -1.0, 1.0);
+  vec4 pb = uInvVP * vec4(ndc,  1.0, 1.0);
+  vec3 A  = pa.xyz / pa.w;
+  vec3 rd = pb.xyz / pb.w - A;
+  float rdy = (abs(rd.y) < 1e-6) ? -1e-6 : rd.y;
+  float t = -A.y / rdy;
+  vec2 rel = (A + rd * t).xz - cameraPosition.xz;
+  float L = length(rel);
+  bool corta = (t > 0.0) && (rd.y < 0.0) && (L > 1e-4);
+  // Los rayos que apuntan por encima del horizonte se mandan al borde del dominio
+  // conservando su azimut: cierran la malla contra la línea del horizonte.
+  vec2 hz = corta ? rel / L : normalize(rd.xz + vec2(1e-6, 0.0));
+  float dist = corta ? clamp(L, 0.35, uRangoMax) : uRangoMax;
+  vec2 xz = cameraPosition.xz + hz * dist;
+  vec3 wp = vec3(xz.x, 0.0, xz.y);
+
+  vec3 d = textureLod(uDisp0, xz / uSizes.x, lodMalla(uSizes.x, dist)).xyz * uWeights.x;
+  if (uSizes.w > 1.5){
+    float f = 1.0 - smoothstep(700.0, 2600.0, dist);
+    d += textureLod(uDisp1, xz / uSizes.y, lodMalla(uSizes.y, dist)).xyz * uWeights.y * f;
+  }
+  if (uSizes.w > 2.5){
+    float f = 1.0 - smoothstep(110.0, 620.0, dist);
+    d += textureLod(uDisp2, xz / uSizes.z, lodMalla(uSizes.z, dist)).xyz * uWeights.z * f;
+  }
+
+  // Insinuación de rotura: donde el jacobiano se pliega (J<1) la FFT ya no sabe
+  // representar la superficie; se sesga el desplazamiento a favor del viento y se
+  // añade un gancho hacia abajo. Silueta de labio volcado a media distancia, no
+  // es una rotura de verdad. Con uRuptura=0 no toca nada. El pliegue se toma del
+  // peor J entre cascadas, con los mismos fundidos que el desplazamiento.
+  // Medido en GPU: J nunca baja de ~0.49 (Temporal), así que el pliegue máximo
+  // con umbral 0.75 es ~0.26; las ganancias 5.0/2.5 lo convierten en ~0.6 m al
+  // frente y ~-0.3 m abajo con ruptura 0.5: visible sin explotar. Se atenúa muy
+  // cerca (12-55 m) porque en primer plano el truco no cuela (§4.4).
+  if (uRuptura > 0.001){
+    float pliegue = uUmbralR - textureLod(uNorm0, xz / uSizes.x, lodMalla(uSizes.x, dist)).w;
+    if (uSizes.w > 1.5){
+      float f1 = 1.0 - smoothstep(700.0, 2600.0, dist);
+      pliegue = max(pliegue, (uUmbralR - textureLod(uNorm1, xz / uSizes.y, lodMalla(uSizes.y, dist)).w) * f1);
+    }
+    if (uSizes.w > 2.5){
+      float f2 = 1.0 - smoothstep(110.0, 620.0, dist);
+      pliegue = max(pliegue, (uUmbralR - textureLod(uNorm2, xz / uSizes.z, lodMalla(uSizes.z, dist)).w) * f2);
+    }
+    pliegue = clamp(pliegue, 0.0, 1.5) * smoothstep(12.0, 55.0, dist);
+    d.xz += uViento * (pliegue * uRuptura * 5.0);
+    d.y  -= pliegue * uRuptura * 2.5;
+  }
+
+  d.y += estelaKelvin(xz);
+  vEspumaEstela = espumaEstela(xz);
+  // Pendiente de la estela por diferencias finitas: el fragment la usa para
+  // inclinar la normal; sin esto la estela no coge luz y no se ve.
+  {
+    vec2 ex = vec2(1.5, 0.0), ez = vec2(0.0, 1.5);
+    vEstela = vec2(estelaKelvin(xz + ex) - estelaKelvin(xz - ex),
+                   estelaKelvin(xz + ez) - estelaKelvin(xz - ez)) / 3.0;
+  }
+
+  vWorld = wp + d;
+  vDisp  = d;
+  vXZ    = xz;
+  vDist  = dist;
+  gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
+}
+`;
+
+const WATER_FRAG = COMMON + SKY_SAMPLE + /* glsl */`
+uniform sampler2D uNorm0, uNorm1, uNorm2;
+uniform sampler2D uMom0, uMom1, uMom2;
+uniform vec4 uSizes;
+uniform vec3 uWeights;
+uniform vec3 uDeep, uScatter, uFoamCol, uSunCol;
+uniform vec3 uJerlov;      // absorción en m⁻¹ por canal (tipos de Jerlov)
+uniform float uProfOptica; // recorrido óptico característico en m
+uniform vec3  uFoamMix;
+uniform float uNormalStrength, uRoughness, uSpecular, uReflectivity;
+uniform float uMssSub;     // pendiente cuadrática media que la rejilla no representa
+uniform float uSSS, uFoamCut, uFoamSoft, uFoamOpacity, uFog, uView;
+uniform float uRangoMax;   // alcance de la malla proyectada
+uniform vec3  uMalla;      // z = nivel de mipmap máximo, para leer la media del parche
+uniform float uCoberturaW; // fracción de espuma objetivo (ley de Monahan)
+uniform float uEspumaGrano;
+uniform vec2  uDerivaEspuma;
+uniform sampler2D uSombraTex;
+uniform vec3  uSombra;       // xy = centro del mapa, z = radio en metros
+uniform float uSombraFuerza;
+uniform float uSombraMip;
+
+varying vec3 vWorld;
+varying vec3 vDisp;
+varying vec2 vXZ;
+varying float vDist;
+varying vec2 vEstela;
+varying float vEspumaEstela;
+
+/* Grano de espuma. La espuma real tiene textura de burbuja y se deshilacha en vetas;
+   el campo del jacobiano es una máscara lisa. Dos octavas en coordenadas de mundo
+   que derivan con el viento igual que la advección del propio campo. */
+float hashEspuma(vec2 p){
+  vec3 q = fract(vec3(p.xyx) * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+float ruidoEspuma(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hashEspuma(i),               hashEspuma(i + vec2(1.0, 0.0)), u.x),
+             mix(hashEspuma(i + vec2(0.0, 1.0)), hashEspuma(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float granoEspuma(vec2 p){
+  return ruidoEspuma(p * 1.7) * 0.62 + ruidoEspuma(p * 6.1) * 0.38;
+}
+
+void main(){
+  vec4 s0 = texture2D(uNorm0, vXZ / uSizes.x);
+  vec2 slope = s0.xy * uWeights.x;
+  float foam = s0.z  * uFoamMix.x;
+  float e0 = uWeights.x, e1 = 0.0, e2 = 0.0;
+  // Media de espuma del parche: el nivel superior del mipmap de esas mismas texturas
+  // ya es el promedio de todo el dominio, así que sale gratis. Sirve de referencia
+  // para que el umbral sea relativo (ver más abajo).
+  // Medias del parche desde el nivel superior del mipmap. Cada lectura se hace UNA
+  // vez: la versión anterior pedía el mismo téxel tres veces por cascada.
+  float mp0 = textureLod(uNorm0, vXZ / uSizes.x, uMalla.z).z * uFoamMix.x;
+  float mediaEspuma = mp0;
+  // Segundo momento, cascada a cascada. Se combinan aparte porque el cuadrado de la
+  // suma no es la suma de cuadrados: los términos cruzados se reconstruyen abajo.
+  float sumaW2m2 = textureLod(uMom0, vXZ / uSizes.x, uMalla.z).w * uFoamMix.x * uFoamMix.x;
+  float sumaW2m1 = mp0 * mp0;
+
+  if (uSizes.w > 1.5){
+    float f = 1.0 - smoothstep(900.0, 3600.0, vDist);
+    vec4 s1 = texture2D(uNorm1, vXZ / uSizes.y);
+    slope += s1.xy * uWeights.y * f;
+    foam  += s1.z  * uFoamMix.y * f;
+    float w1 = uFoamMix.y * f;
+    float mp1 = textureLod(uNorm1, vXZ / uSizes.y, uMalla.z).z * w1;
+    mediaEspuma += mp1;
+    sumaW2m2 += textureLod(uMom1, vXZ / uSizes.y, uMalla.z).w * w1 * w1;
+    sumaW2m1 += mp1 * mp1;
+    e1 = uWeights.y * f;
+  }
+  if (uSizes.w > 2.5){
+    float f = 1.0 - smoothstep(140.0, 900.0, vDist);
+    vec4 s2 = texture2D(uNorm2, vXZ / uSizes.z);
+    slope += s2.xy * uWeights.z * f;
+    foam  += s2.z  * uFoamMix.z * f;
+    float w2 = uFoamMix.z * f;
+    float mp2 = textureLod(uNorm2, vXZ / uSizes.z, uMalla.z).z * w2;
+    mediaEspuma += mp2;
+    sumaW2m2 += textureLod(uMom2, vXZ / uSizes.z, uMalla.z).w * w2 * w2;
+    sumaW2m1 += mp2 * mp2;
+    e2 = uWeights.z * f;
+  }
+
+  // Momentos <s²> al mismo LOD que las pendientes: mismo uv y mismas derivadas
+  // de pantalla, así el mipmap elegido por el hardware coincide. El peso va al
+  // cuadrado porque las cascadas son independientes: Var(Σw·s) = Σw²·Var(s).
+  vec3 mom = texture2D(uMom0, vXZ / uSizes.x).xyz * (e0 * e0);
+  if (uSizes.w > 1.5) mom += texture2D(uMom1, vXZ / uSizes.y).xyz * (e1 * e1);
+  if (uSizes.w > 2.5) mom += texture2D(uMom2, vXZ / uSizes.z).xyz * (e2 * e2);
+  mom *= uNormalStrength * uNormalStrength;
+
+  slope *= uNormalStrength;
+  // La estela inclina la normal con su pendiente real (también escalada, para
+  // ser coherente con el control de fuerza de normales).
+  vec3 N = normalize(vec3(-slope.x - vEstela.x * uNormalStrength, 1.0,
+                          -slope.y - vEstela.y * uNormalStrength));
+
+  // Aplanado parcial a lo lejos: antes era total porque la rugosidad era un apaño
+  // por distancia; ahora que la rugosidad sale de la varianza, el lóbulo especular
+  // ya se ensancha solo y el espejo perfecto era lo que volvía blanco el horizonte
+  // (refleja la franja más blanca del cielo con Fresnel ~1). Se conserva parte de
+  // la pendiente para que el reflejo promedie un trozo de cielo, no una línea.
+  float fadeFar = smoothstep(2500.0, 11000.0, vDist) * 0.65;
+  N = normalize(mix(N, vec3(0.0, 1.0, 0.0), fadeFar));
+
+  // Varianza de pendiente perdida al filtrar el mipmap: <s²> − <s>². El aplanado
+  // lejano también reduce la varianza, con el cuadrado del mismo factor.
+  float varM = max((mom.x + mom.y) * (1.0 - fadeFar) * (1.0 - fadeFar)
+                   - dot(slope, slope) * (1.0 - fadeFar) * (1.0 - fadeFar), 0.0);
+
+  vec3 V = normalize(cameraPosition - vWorld);
+  vec3 L = normalize(uSunDir);
+  float NoV = clamp(dot(N, V), 1e-3, 1.0);
+  float NoL = max(dot(N, L), 0.0);
+
+  // Rugosidad efectiva: la base más la varianza de pendiente que filtró el
+  // mipmap. Se calcula aquí arriba porque ahora gobierna también el reflejo del
+  // cielo, no solo el especular del sol.
+  // A la varianza que filtró el mipmap se suma la que la rejilla no llega a generar:
+  // el espectro sigue por encima de su k máximo (26.8 rad/m, o sea 23 cm de onda) y
+  // esa cola lleva más de la mitad de la pendiente cuadrática media. No puede ir a la
+  // geometría — una ola de 23 cm necesitaría celdas de 11 cm, y la malla solo las tiene
+  // a 2.4 m de la cámara — así que va aquí, que es donde gobierna el brillo del sol.
+  // El filtrado tipo LEAN suma α'² = α² + 2σ², con σ² la varianza de pendiente POR EJE.
+  // varM y uMssSub son totales (los dos ejes: <sx²>+<sz²>), o sea 2σ², así que el
+  // término que toca es +varM, no +2·varM. El 2 estaba de más y ensanchaba el lóbulo
+  // el doble de lo que dice el filtrado.
+  float rough = clamp(uRoughness, 0.015, 1.0);
+  float a   = rough * rough;
+  float a2  = a * a + varM + uMssSub;
+  float aEf = sqrt(a2);
+
+  // Fresnel de Schlick (n_agua ≈ 1.333 → F0 ≈ 0.02)
+  float F = 0.02 + 0.98 * pow(1.0 - NoV, 5.0);
+  F = clamp(F * uReflectivity, 0.0, 1.0);
+
+  // Reflejo del cielo, sin el disco solar (lo aporta el especular GGX). Se toma
+  // al nivel de mipmap que corresponde a la rugosidad efectiva.
+  vec3 R = reflect(-V, N);
+  vec3 sky = skySampleLod(normalize(vec3(R.x, max(R.y, 0.002), R.z)), skyLod(aEf)).rgb;
+
+  // Rayo reflejado por debajo del horizonte: no ve cielo, ve la ola de delante.
+  // Antes se le devolvía la fila v=0 del horneado, que es lo más caliente del
+  // mapa, y eso pasaba en el dorso de todas las olas.
+  float bajoHor = smoothstep(0.0, 0.10, -R.y);
+
+  // Enmascaramiento geométrico de Smith sobre el término de entorno: una
+  // superficie rugosa se autoocluye y no ve el hemisferio entero. El especular
+  // del sol ya lo llevaba; el reflejo del cielo entraba sin atenuar, y a
+  // incidencia rasante Fresnel vale ~1. Se usa la rugosidad efectiva, que a lo
+  // lejos manda sobre la base.
+  float kEf = aEf * 0.5;
+  float sombraEnt = NoV / (NoV * (1.0 - kEf) + kEf);
+
+  // Sombra de la nube que tiene este punto encima. Sustituye a la transmitancia que
+  // antes se leía del mapa de cielo en la dirección del sol: aquella era la nube que
+  // hay delante del sol vista DESDE LA CÁMARA, la misma para todo el mar. Esta es la
+  // que tapa cada punto, que es lo que produce las manchas de luz derivando.
+  vec2 uvSombra = (vXZ - uSombra.xy) / (2.0 * uSombra.z) + 0.5;
+  float sombra = texture2D(uSombraTex, clamp(uvSombra, 0.002, 0.998)).r;
+  // Fuera de la ventana horneada no hay dato: se vuelve a sol pleno en vez de
+  // repetir el borde, que dibujaría bandas.
+  vec2 fuera = abs(uvSombra - 0.5) * 2.0;
+  sombra = mix(sombra, 1.0, smoothstep(0.85, 1.0, max(fuera.x, fuera.y)));
+  float sunT = mix(1.0, sombra, uSombraFuerza);
+  // Transmitancia media de toda la ventana: el nivel superior del mipmap del propio
+  // mapa. Bajo un cielo cubierto la luz no desaparece, se vuelve difusa, y sin esto
+  // el término directo se apagaba sin que nada lo compensara: "Temporal" salía con un
+  // mar mucho más oscuro del que le toca. El 0.40 es la parte que la capa devuelve
+  // hacia abajo; el resto lo refleja hacia arriba y se pierde.
+  float sombraMedia = mix(1.0, textureLod(uSombraTex, vec2(0.5), uSombraMip).r, uSombraFuerza);
+  float difusoCielo = 0.14 + 0.86 * (1.0 - sombraMedia) * 0.40;
+
+  // Especular GGX: el brillo del sol sobre el agua. La rugosidad efectiva suma a la
+  // base la varianza de pendiente que el mipmap filtró (estilo LEAN mapping): de
+  // cerca manda el detalle resuelto y de lejos el lóbulo se ensancha solo. Nada de
+  // términos de distancia: eso apagaba el especular y lo volvía mate.
+  vec3  H   = normalize(L + V);
+  float NoH = max(dot(N, H), 0.0);
+  float den = NoH * NoH * (a2 - 1.0) + 1.0;
+  float D   = a2 / (PI * den * den);
+  float kv  = a * 0.5;
+  float Gv  = NoV / (NoV * (1.0 - kv) + kv);
+  float Gl  = NoL / (max(NoL, 1e-3) * (1.0 - kv) + kv);
+  float spec = min(D * Gv * Gl * 0.25 / NoV, 80.0);
+  vec3 sunSpec = uSunCol * spec * uSpecular * F * sunT;
+
+  // Dispersión subsuperficial: las crestas se encienden a contraluz
+  float hAbove = max(0.0, vDisp.y);
+  float sss = pow(max(0.0, dot(V, -L)), 4.0) * pow(max(0.0, 0.5 - 0.5 * dot(L, N)), 3.0);
+  // Absorción espectral del agua (tipos de Jerlov): el rayo refractado recorre un
+  // camino óptico y cada longitud de onda se atenúa según su coeficiente. El rojo
+  // muere en pocos metros y el azul viaja: el turquesa sale del modelo sin elegir
+  // ningún color a ojo, y el mismo modelo da el gris costero con otro desplegable.
+  vec3 refr = refract(-V, N, 0.7502);            // 1/1.333, índice del agua
+  float camino = uProfOptica / max(-refr.y, 0.2);
+  vec3 transmit = exp(-uJerlov * camino);
+  // La columna no devuelve todo lo que no transmite: reflectancia difusa de un
+  // cuerpo semi-infinito, orden 0.33·bb/a (Morel). Sin ese factor el agua sale neón.
+  // En agua turbia el sedimento dispersa sin preferencia espectral: el matiz se lava
+  // hacia gris y la reflectancia sube (parametrización a partir del propio
+  // coeficiente verde, no física de primeros principios).
+  float turb = clamp((uJerlov.g - 0.059) / 0.741, 0.0, 1.0);
+  vec3 scat = mix(uScatter, vec3(dot(uScatter, vec3(0.299, 0.587, 0.114))), turb * turb * 0.9);
+  float rdif = 0.35 + 0.65 * turb;
+  // La sombra apaga la parte directa de la iluminación del cuerpo de agua; el 0.14
+  // es la difusa del cielo, que no se apaga.
+  vec3 body = (scat * (rdif * (vec3(1.0) - transmit)) + uDeep * transmit)
+            * (difusoCielo + 0.86 * NoL * sunT);
+  body += uScatter * uSSS * (sss * (hAbove / (hAbove + 1.2)) * 4.5) * (0.35 + 0.65 * sunT);
+  body += uScatter * uSSS * 0.13 * pow(max(0.0, dot(V, N)), 2.0);
+
+  // Bajo el horizonte el reflejo es la propia agua, no la franja del horizonte.
+  vec3 refl = mix(sky * sombraEnt, body, bajoHor);
+  vec3 color = mix(body, refl, F) + sunSpec;
+
+  // Espuma por plegado. Cuánta hay lo decide el viento por la ley de cabrillas de
+  // Monahan (uCoberturaW), no una perilla; uFoamCut queda como desviación artística
+  // alrededor de 1. El umbral que deja esa fracción por encima se deduce de dos
+  // momentos del propio campo, ambos gratis en el nivel superior del mipmap:
+  //
+  //   modelo: X = B·Y con B ~ Bernoulli(p) e Y exponencial (campo disperso e intenso)
+  //   ⇒  E[X²]/E[X]² = 2/p        ⇒  p = 2·media²/media2
+  //   ⇒  P(X > c·media) = p·e^(−c·p)   ⇒  c(W) = −ln(W/p)/p
+  //
+  // Medido contra la función cuantil real en 16 configuraciones (viento 5–30,
+  // generación 0.6–2.5, disipación 0.15–0.8): error entre −7 % y +12 % para W entre
+  // 0.2 % y 10 %. Sustituye a una tabla calibrada a mano que solo valía con los
+  // controles por defecto. Al ser una relación dentro del propio campo, tampoco
+  // depende de cuánto haya convergido la espuma.
+  foam += vEspumaEstela;
+  float mEsp = max(mediaEspuma, 1e-6);
+  float media2 = max(sumaW2m2 + mEsp * mEsp - sumaW2m1, mEsp * mEsp * 1.0001);
+  float pMojada = clamp(2.0 * mEsp * mEsp / media2, 1e-4, 1.0);
+  float Wobj = clamp(uCoberturaW, 1e-6, 0.95);
+  float cRel = (Wobj >= pMojada) ? 0.0 : -log(Wobj / pMojada) / pMojada;
+  float corte = uFoamCut * cRel * mEsp;
+  float suave = max(uFoamSoft * corte, 1e-5);
+  // El grano perturba el umbral, no la máscara: rompe el borde, que es donde la
+  // espuma se está disipando, y deja el núcleo entero. Se apaga con la distancia
+  // porque un ruido en coordenadas de mundo aliasea en cuanto el téxel es grande.
+  float gr = uEspumaGrano * (1.0 - smoothstep(60.0, 400.0, vDist));
+  float grano = mix(1.0, 0.55 + 0.9 * granoEspuma(vXZ + uDerivaEspuma), gr);
+  float fm = clamp((foam * grano - corte) / suave, 0.0, 1.0);
+  fm *= 1.0 - fadeFar;
+  vec3 foamShade = uFoamCol * (0.30 + 0.70 * NoL) + uScatter * 0.05;
+  color = mix(color, foamShade, fm * uFoamOpacity);
+
+  // Perspectiva atmosférica. La dirección cámara→punto siempre apunta hacia abajo,
+  // así que sin el desplazamiento muestrearía la fila v=0 del mapa (la línea
+  // singular del horizonte, lo más caliente del horneado). Se eleva un poco para
+  // tomar el cielo real sobre el horizonte.
+  vec3 hazeDir = normalize(vWorld - cameraPosition);
+  hazeDir.y += 0.06;
+  vec3 haze = skySample(normalize(hazeDir)).rgb;
+  // Al llegar al alcance de la malla el agua se funde del todo con la bruma. Sin esto
+  // la última fila de triángulos, vista de canto y oscurecida por el enmascaramiento,
+  // dibujaba una línea oscura de un par de píxeles justo bajo el horizonte.
+  float bruma = max(clamp(1.0 - exp(-vDist * uFog), 0.0, 1.0),
+                    smoothstep(0.70, 0.995, vDist / uRangoMax));
+  color = mix(color, haze, bruma);
+
+  if (uView > 0.5){
+    if (uView < 1.5)      color = vec3(N.x * 2.0 + 0.5, N.y, N.z * 2.0 + 0.5);
+    else if (uView < 2.5) color = vec3(clamp(foam, 0.0, 1.0)) * 1.6;
+    else if (uView < 3.5) color = vec3(clamp(vDisp.y * 0.18 + 0.5, 0.0, 1.0)) * 1.6;
+    else if (uView < 4.5) color = vec3(clamp(length(slope) * 0.45, 0.0, 1.0)) * 1.6;
+    else                  color = vec3(clamp(varM * 30.0, 0.0, 1.0)) * 1.6;
+  }
+
+  gl_FragColor = vec4(color, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
+const SKY_VERT = /* glsl */`
+varying vec3 vDir;
+void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+`;
+const SKY_FRAG = COMMON + SKY_SAMPLE + /* glsl */`
+uniform float uSunDiskGain;
+varying vec3 vDir;
+void main(){
+  vec3 d = normalize(vDir);
+  vec3 col = skySample(d).rgb;
+
+  // El disco se añade aparte: a 1024x512 un texel mide 0.35 grados y el sol 0.53,
+  // así que horneado saldría cuadrado. Su brillo lo atenúa la nube que tenga delante.
+  vec4 atSun = skySample(normalize(uSunDir));
+  float c = dot(d, normalize(uSunDir));
+  float disk = smoothstep(SUN_COS, SUN_COS + 0.00003, c);
+  float halo = smoothstep(0.99965, 1.0, c) * 0.12;
+  col += atSun.rgb * (disk + halo) * uSunDiskGain * atSun.a;
+
+  gl_FragColor = vec4(col, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
+/* Sombra de nubes sobre el mar. Se hornea a un mapa 2D en el plano del agua, en una
+   ventana alrededor de la cámara, al mismo ritmo que el cielo: el agua solo paga un
+   muestreo por píxel. Reutiliza SKY_GLSL entero, así que el campo de nubes que
+   proyecta la sombra es literalmente el mismo que se ve arriba — no hay dos ruidos
+   que puedan divergir.
+
+   Anclaje: cloudColor() parametriza la capa en coordenadas relativas a la cámara
+   (dir.xz·t con t = altura/dir.y), así que aquí se usa el mismo origen, guardado en
+   uSombraCentro al hornear. */
+const SOMBRA_FRAG = COMMON + SKY_GLSL + /* glsl */`
+varying vec2 vUv;
+uniform vec2 uSombraCentro;
+uniform float uSombraRadio;
+
+void main(){
+  vec3 sun = normalize(uSunDir);
+  // Punto del plano de nubes que atraviesa el rayo de sol que llega aquí.
+  vec2 rel = (vUv - 0.5) * (2.0 * uSombraRadio);
+  vec2 cruce = rel + sun.xz * (uCloudHeight / max(sun.y, 0.05));
+  float sc = 0.0007 / max(uCloudScale, 0.05);
+
+  float a = smoothstep(1.0 - uCloudCover, 1.0 - uCloudCover + 0.20,
+                       fbm5(cruce * sc + uCloudDrift)) * uCloudDensity;
+  if (uCirrus > 0.001){
+    vec2 q = cruce * (sc * 2.6 * 0.35) + uCloudDrift * 1.9;
+    q.y *= 0.16;
+    a += smoothstep(0.50, 0.86, fbm3(q)) * uCirrus * 0.5 * (1.0 - a);
+  }
+  // Con sol bajo el rayo atraviesa la capa de canto y tapa más.
+  float camino = clamp(1.0 / max(sun.y, 0.12), 1.0, 4.0);
+  a = 1.0 - pow(1.0 - clamp(a, 0.0, 1.0), camino);
+
+  // Solo se atenúa la componente directa: bajo una nube el mar sigue recibiendo la
+  // luz difusa de todo el cielo, que es por lo que una sombra de nube en el agua se
+  // ve gris azulada y no negra.
+  gl_FragColor = vec4(vec3(exp(-2.2 * a)), 1.0);
+}
+`;
+
+/* Horneado del cielo a un mapa equirrectangular. Se evalúa la atmósfera y las
+   nubes una vez por texel en vez de dos o tres veces por píxel de pantalla. */
+const SKY_BAKE_FRAG = COMMON + SKY_GLSL + /* glsl */`
+varying vec2 vUv;
+void main(){
+  float az = (vUv.x - 0.5) * 2.0 * PI;
+  float y  = vUv.y * vUv.y;                 // más resolución cerca del horizonte
+  float r  = sqrt(max(1.0 - y * y, 0.0));
+  gl_FragColor = skyFull(vec3(cos(az) * r, y, sin(az) * r));
+}
+`;
+
+/* ==================== Utilidades de simulación en GPU ==================== */
+
+const quadScene = new THREE.Scene();
+const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const quadMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial());
+quadMesh.frustumCulled = false;
+quadScene.add(quadMesh);
+
+function blit(material, target){
+  quadMesh.material = material;
+  renderer.setRenderTarget(target);
+  renderer.render(quadScene, quadCam);
+  renderer.setRenderTarget(null);
+}
+
+function makeRT(N, mip){
+  return new THREE.WebGLRenderTarget(N, N, {
+    type: RT_TYPE,
+    format: THREE.RGBAFormat,
+    minFilter: mip ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    wrapS: THREE.RepeatWrapping,
+    wrapT: THREE.RepeatWrapping,
+    anisotropy: mip ? MAX_ANISO : 1,
+    depthBuffer: false,
+    stencilBuffer: false,
+    generateMipmaps: !!mip
+  });
+}
+
+function reverseBits(v, bits){
+  let r = 0;
+  for (let i = 0; i < bits; i++) r = (r << 1) | ((v >> i) & 1);
+  return r >>> 0;
+}
+
+// Textura de mariposas: factores twiddle e índices de lectura por etapa.
+function butterflyTexture(N){
+  const stages = Math.log2(N) | 0;
+  const data = new Float32Array(stages * N * 4);
+  const rev = new Int32Array(N);
+  for (let i = 0; i < N; i++) rev[i] = reverseBits(i, stages);
+
+  for (let s = 0; s < stages; s++){
+    const span = 1 << s;
+    const group = 1 << (s + 1);
+    for (let y = 0; y < N; y++){
+      const k = ((y * N / group) % N);
+      const ang = 2 * PI * k / N;                 // e^{+2πik/N}  ⇒ transformada inversa
+      const wing = (y % group) < span;
+      let top, bot;
+      if (s === 0){
+        top = wing ? rev[y] : rev[y - 1];
+        bot = wing ? rev[y + 1] : rev[y];
+      } else {
+        top = wing ? y : y - span;
+        bot = wing ? y + span : y;
+      }
+      const o = (y * stages + s) * 4;
+      data[o]     = Math.cos(ang);
+      data[o + 1] = Math.sin(ang);
+      data[o + 2] = top;
+      data[o + 3] = bot;
+    }
+  }
+  const tex = new THREE.DataTexture(data, stages, N, THREE.RGBAFormat, THREE.FloatType);
+  tex.minFilter = tex.magFilter = THREE.NearestFilter;
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/* ------------------------------ El simulador ---------------------------- */
+class OceanSim {
+  constructor(N, count){
+    this.N = N;
+    this.stages = Math.log2(N) | 0;
+    this.count = count;
+    this.time = 0;
+    this.butterfly = butterflyTexture(N);
+    this.temps = [makeRT(N), makeRT(N)];
+
+    this.matH0 = new THREE.ShaderMaterial({
+      vertexShader: QUAD_VERT, fragmentShader: H0_FRAG,
+      uniforms: {
+        // uAmp calibra la energía total contra la ley de mar desarrollado 0.021·V².
+        // Con el reparto direccional ya normalizado vale 0.62457, medido en Node sobre
+        // la rejilla discreta: da Hs = 1.34/3.02/8.35/19.13 m a V = 8/12/20/30 frente a
+        // 1.34/3.02/8.40/18.90 de la ley (dispersión 3.6 % en todo el rango).
+        // Antes valía 0.26338 y absorbía además el factor de normalización que faltaba,
+        // lo que dejaba el mar un 26 % más bajo de lo que dice la física. Para recuperar
+        // exactamente las alturas anteriores basta con escala de altura = 0.74.
+        uN:{value:N}, uL:{value:1}, uAmp:{value:0.62457}, uWind:{value:10}, uOmega:{value:0.84},
+        uAlign:{value:4}, uBack:{value:0.1}, uSuppress:{value:0.03}, uDirNorm:{value:1},
+        uSeed:{value:1}, uHeight:{value:1}, uKmin:{value:0}, uKmax:{value:1e6},
+        uWindDir:{value:new THREE.Vector2(1,0)},
+        uSwellA:{value:0}, uSwellKp:{value:0.02}, uSwellW:{value:0.003},
+        uSwellN:{value:34}, uSwellDir:{value:new THREE.Vector2(1,0)}
+      }
+    });
+
+    this.matSpec = new THREE.ShaderMaterial({
+      vertexShader: QUAD_VERT, fragmentShader: SPECTRUM_FRAG,
+      uniforms: { uH0:{value:null}, uN:{value:N}, uL:{value:1}, uTime:{value:0},
+                  uDepth:{value:300}, uOutput:{value:0} }
+    });
+
+    this.matFFT = new THREE.ShaderMaterial({
+      vertexShader: QUAD_VERT, fragmentShader: BUTTERFLY_FRAG,
+      uniforms: { uButterfly:{value:this.butterfly}, uSrc:{value:null},
+                  uStage:{value:0}, uStages:{value:this.stages}, uN:{value:N}, uVertical:{value:0} }
+    });
+
+    this.matAssemble = new THREE.ShaderMaterial({
+      vertexShader: QUAD_VERT, fragmentShader: ASSEMBLE_FRAG,
+      uniforms: { uA:{value:null}, uB:{value:null}, uChoppy:{value:1} }
+    });
+
+    this.matDeriv = new THREE.ShaderMaterial({
+      vertexShader: QUAD_VERT, fragmentShader: DERIV_FRAG,
+      uniforms: { uDisp:{value:null}, uPrev:{value:null}, uDispPrev:{value:null},
+                  uStokes:{value:new THREE.Vector2()}, uAdvect:{value:0},
+                  uN:{value:N}, uL:{value:1},
+                  uThreshold:{value:0.86}, uGainF:{value:1.2}, uDecay:{value:0.35}, uDelta:{value:0.016}, uMomentos:{value:0} }
+    });
+
+    this.matCopy = new THREE.ShaderMaterial({
+      vertexShader: QUAD_VERT, fragmentShader: COPY_FRAG,
+      uniforms: { uSrc:{value:null} }
+    });
+
+    this.cascades = [];
+    for (let i = 0; i < count; i++){
+      this.cascades.push({
+        L: 100, kmin: 0, kmax: 1e6,
+        h0: makeRT(N),
+        spec: [makeRT(N), makeRT(N)],
+        fft: [makeRT(N), makeRT(N)],
+        // El desplazamiento lleva mipmaps porque WATER_VERT lo muestrea con
+        // nivel explícito según el paso de la malla (ver lodMalla). dispPrev solo
+        // se lee téxel a téxel en DERIV_FRAG, no los necesita.
+        disp: makeRT(N, true),
+        dispPrev: makeRT(N),
+        norm: [makeRT(N, true), makeRT(N, true)],
+        mom: makeRT(N, true),
+        ping: 0,
+        dirty: true
+      });
+    }
+  }
+
+  setBands(sizes, cuts){
+    for (let i = 0; i < this.count; i++){
+      const c = this.cascades[i];
+      const L = sizes[i];
+      const kmin = (i === 0) ? 0 : 2 * PI / cuts[i - 1];
+      const kmax = (i === this.count - 1) ? 1e6 : 2 * PI / cuts[i];
+      if (c.L !== L || c.kmin !== kmin || c.kmax !== kmax) c.dirty = true;
+      c.L = L; c.kmin = kmin; c.kmax = kmax;
+    }
+  }
+
+  markDirty(){ for (const c of this.cascades) c.dirty = true; hsDirty = true; }
+
+  regenerate(){
+    const u = this.matH0.uniforms;
+    const rad = P.direccionViento * PI / 180;
+    u.uWindDir.value.set(Math.cos(rad), Math.sin(rad));
+    u.uWind.value = P.velocidadViento;
+    u.uOmega.value = P.madurez;
+    u.uAlign.value = P.alineacion;
+    u.uBack.value = P.contraviento;
+    u.uDirNorm.value = normDireccion();
+    u.uSuppress.value = P.corteOndaCorta;
+    u.uSeed.value = P.semilla;
+    u.uHeight.value = P.escalaAltura;
+
+    const kp = swellPeak();
+    const sr = P.swellDireccion * PI / 180;
+    u.uSwellA.value  = swellA;
+    u.uSwellKp.value = kp;
+    u.uSwellW.value  = P.swellAncho * kp;
+    u.uSwellN.value  = P.swellDispersion;
+    u.uSwellDir.value.set(Math.cos(sr), Math.sin(sr));
+
+    for (const c of this.cascades){
+      if (!c.dirty) continue;
+      u.uL.value = c.L;
+      u.uKmin.value = c.kmin;
+      u.uKmax.value = c.kmax;
+      blit(this.matH0, c.h0);
+      c.dirty = false;
+    }
+  }
+
+  // IFFT compleja 2D: log2(N) pasadas horizontales + log2(N) verticales
+  ifft2(srcTex, outRT){
+    const total = this.stages * 2;
+    const u = this.matFFT.uniforms;
+    let src = srcTex, slot = 0;
+    for (let i = 0; i < total; i++){
+      u.uSrc.value = src;
+      u.uStage.value = i % this.stages;
+      u.uVertical.value = i < this.stages ? 0 : 1;
+      const dst = (i === total - 1) ? outRT : this.temps[slot];
+      blit(this.matFFT, dst);
+      src = dst.texture;
+      if (i !== total - 1) slot = 1 - slot;
+    }
+  }
+
+  update(dt){
+    this.time += dt;
+    this.regenerate();
+
+    const su = this.matSpec.uniforms;
+    const au = this.matAssemble.uniforms;
+    const du = this.matDeriv.uniforms;
+
+    su.uTime.value = this.time;
+    su.uDepth.value = P.profundidad;
+    au.uChoppy.value = P.choppiness;
+    du.uThreshold.value = P.umbralJacobiano;
+    du.uGainF.value = P.ganancia;
+    du.uDecay.value = P.disipacion;
+    du.uDelta.value = Math.min(dt, 0.1);
+    const rv = P.direccionViento * PI / 180;
+    const stx = Math.cos(rv), stz = Math.sin(rv);
+    const advect = P.derivaEspuma > 0.0001 ? 1 : 0;
+
+    for (const c of this.cascades){
+      su.uH0.value = c.h0.texture;
+      su.uL.value = c.L;
+
+      su.uOutput.value = 0; blit(this.matSpec, c.spec[0]);
+      su.uOutput.value = 1; blit(this.matSpec, c.spec[1]);
+
+      this.ifft2(c.spec[0].texture, c.fft[0]);
+      this.ifft2(c.spec[1].texture, c.fft[1]);
+
+      au.uA.value = c.fft[0].texture;
+      au.uB.value = c.fft[1].texture;
+      blit(this.matAssemble, c.disp);
+
+      const next = 1 - c.ping;
+      du.uDisp.value = c.disp.texture;
+      du.uPrev.value = c.norm[c.ping].texture;
+      du.uDispPrev.value = c.dispPrev.texture;
+      const dStep = du.uDelta.value / c.L * P.derivaEspuma;
+      du.uStokes.value.set(stx * dStep, stz * dStep);
+      du.uAdvect.value = advect;
+      du.uL.value = c.L;
+      du.uMomentos.value = 0;
+      blit(this.matDeriv, c.norm[next]);
+      c.ping = next;
+
+      // Momentos de segundo orden de la pendiente, con los mismos mipmaps que
+      // las normales para muestrearlos al mismo LOD en el agua. uPrev pasa a la
+      // espuma recién escrita para que el canal .w no vaya un frame atrasado.
+      du.uPrev.value = c.norm[next].texture;
+      du.uMomentos.value = 1;
+      blit(this.matDeriv, c.mom);
+
+      // Guarda el desplazamiento para la diferencia finita del frame siguiente.
+      this.matCopy.uniforms.uSrc.value = c.disp.texture;
+      blit(this.matCopy, c.dispPrev);
+    }
+  }
+
+  dispose(){
+    this.butterfly.dispose();
+    this.temps.forEach(t => t.dispose());
+    for (const c of this.cascades){
+      c.h0.dispose(); c.disp.dispose(); c.dispPrev.dispose();
+      c.spec.forEach(t => t.dispose());
+      c.fft.forEach(t => t.dispose());
+      c.norm.forEach(t => t.dispose());
+      c.mom.dispose();
+    }
+    [this.matH0, this.matSpec, this.matFFT, this.matAssemble, this.matDeriv, this.matCopy].forEach(m => m.dispose());
+  }
+}
+
+/* ---------------------------- Malla proyectada -------------------------- */
+/* Rejilla regular en coordenadas de pantalla. El vertex shader la lanza contra el
+   plano del agua, así que la densidad de vértices es uniforme en píxeles y no en
+   metros. El margen sobresale del encuadre para que el desplazamiento horizontal
+   no abra hueco en los bordes. */
+function mallaProyectada(columnas, filas, margen){
+  const pos = new Float32Array(columnas * filas * 3);
+  const ext = 1 + 2 * margen;
+  let p = 0;
+  for (let j = 0; j < filas; j++){
+    const v = -margen + ext * j / (filas - 1);
+    for (let i = 0; i < columnas; i++){
+      pos[p++] = -margen + ext * i / (columnas - 1);
+      pos[p++] = v;
+      pos[p++] = 0;
+    }
+  }
+  const idx = new Uint32Array((columnas - 1) * (filas - 1) * 6);
+  let q = 0;
+  for (let j = 0; j < filas - 1; j++){
+    for (let i = 0; i < columnas - 1; i++){
+      const a = j * columnas + i, b = a + 1, c = a + columnas, d = c + 1;
+      idx[q++] = a; idx[q++] = c; idx[q++] = b;
+      idx[q++] = b; idx[q++] = c; idx[q++] = d;
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  // La posición real la decide el vertex shader; no hay volumen que acotar.
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
+  return g;
+}
+
+/* ------------------------------ Materiales ------------------------------ */
+const sunDir = new THREE.Vector3();
+
+const uSunRef = { value: sunDir };
+
+// Parámetros físicos: solo los usa el horneado del cielo.
+const skyPhys = {
+  uTurbidity:   { value: P.turbidez },
+  uRayleigh:    { value: P.rayleigh },
+  uMie:         { value: P.mie },
+  uMieG:        { value: P.mieG },
+  uSunDir:      uSunRef,
+  uCloudCover:  { value: P.nubesCobertura },
+  uCloudDensity:{ value: P.nubesDensidad },
+  uCloudHeight: { value: P.nubesAltura },
+  uCloudScale:  { value: P.nubesEscala },
+  uCirrus:      { value: P.nubesCirros },
+  uCloudDrift:  { value: new THREE.Vector2() }
+};
+
+// Lo que consultan la cúpula y el agua: la textura ya horneada.
+const skyLookup = { uSkyTex: { value: null }, uSunDir: uSunRef,
+                    uSkyLod: { value: new THREE.Vector2(1024, 8) } };
+
+const skyBakeMat = new THREE.ShaderMaterial({
+  vertexShader: QUAD_VERT, fragmentShader: SKY_BAKE_FRAG, uniforms: skyPhys
+});
+
+/* Mapa de sombra de nubes: 512² sobre una ventana de ±2 km alrededor de la cámara,
+   o sea unos 8 m por téxel. Más allá el agua ya está comida por la bruma. Ocho bits
+   sobran para una transmitancia. */
+const SOMBRA_RADIO = 2000;
+const sombraUniforms = { ...skyPhys,
+  uSombraCentro: { value: new THREE.Vector2() },
+  uSombraRadio:  { value: SOMBRA_RADIO } };
+const sombraMat = new THREE.ShaderMaterial({
+  vertexShader: QUAD_VERT, fragmentShader: SOMBRA_FRAG, uniforms: sombraUniforms
+});
+const SOMBRA_N = 512;
+const sombraRT = new THREE.WebGLRenderTarget(SOMBRA_N, SOMBRA_N, {
+  format: THREE.RGBAFormat,
+  // Con mipmaps: el nivel superior es la transmitancia media de toda la ventana, que
+  // es lo que hace falta para devolver a la difusa lo que la capa le quita al directo.
+  // De paso, los niveles intermedios filtran la sombra a distancia en vez de aliasearla.
+  minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter,
+  wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping,
+  depthBuffer: false, stencilBuffer: false, generateMipmaps: true
+});
+
+let skyRT = null;
+function makeSkyRT(w){
+  if (skyRT) skyRT.dispose();
+  // Con mipmaps: el agua muestrea el cielo al nivel que le pide su rugosidad
+  // efectiva (ver skyLod en SKY_SAMPLE). three regenera la cadena sola al
+  // terminar de pintar sobre el target, así que el horneado no cambia.
+  skyRT = new THREE.WebGLRenderTarget(w, w / 2, {
+    type: THREE.HalfFloatType, format: THREE.RGBAFormat,
+    minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter,
+    wrapS: THREE.RepeatWrapping, wrapT: THREE.ClampToEdgeWrapping,
+    depthBuffer: false, stencilBuffer: false, generateMipmaps: true
+  });
+  skyRT.texture.colorSpace = THREE.NoColorSpace;
+  skyLookup.uSkyTex.value = skyRT.texture;
+  // Tope de nivel: por debajo de 4 téxeles de ancho el equirrectangular ya no
+  // describe una dirección, solo un promedio.
+  skyLookup.uSkyLod.value.set(w, Math.log2(w) - 2);
+  skySig = '';                       // fuerza un horneado
+}
+
+const skyMat = new THREE.ShaderMaterial({
+  vertexShader: SKY_VERT, fragmentShader: SKY_FRAG,
+  uniforms: { ...skyLookup, uSunDiskGain: { value: P.discoSolar } },
+  side: THREE.BackSide, depthWrite: false, depthTest: false
+});
+const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(200, 32, 16), skyMat);
+skyMesh.frustumCulled = false;
+skyMesh.renderOrder = -1;
+scene.add(skyMesh);
+
+// Absorción en m⁻¹ por canal (R~650, G~550, B~440 nm). Aproximación RGB de los
+// tipos de Jerlov a partir del agua pura de Pope y Fry: el orden de magnitud es
+// el publicado (el rojo se absorbe ~20× más que el azul en agua clara).
+const JERLOV = {
+  'I (oceánica)': [0.32, 0.059, 0.015],
+  'IA':           [0.35, 0.072, 0.020],
+  'IB':           [0.38, 0.085, 0.028],
+  'II':           [0.44, 0.115, 0.045],
+  'III':          [0.52, 0.155, 0.070],
+  '1C (costera)': [0.60, 0.200, 0.100],
+  '3C':           [0.72, 0.280, 0.150],
+  '5C':           [0.90, 0.400, 0.220],
+  '7C':           [1.15, 0.550, 0.320],
+  '9C (turbia)':  [1.50, 0.800, 0.480],
+};
+
+// Malla proyectada. 400×200 = 80.000 vértices, los mismos que tenía la radial:
+// la mejora viene de repartirlos, no de añadir. El paso angular lo necesita el
+// vertex shader para elegir el nivel de mipmap y depende del campo visual, así que
+// se recalcula en pasoAngularMalla().
+const MALLA = { columnas: 400, filas: 200, margen: 0.06, rangoMax: 15000 };
+
+const waterUniforms = {
+  uDisp0:{value:null}, uDisp1:{value:null}, uDisp2:{value:null},
+  uNorm0:{value:null}, uNorm1:{value:null}, uNorm2:{value:null},
+  uViento:{value:new THREE.Vector2(1, 0)},
+  uRuptura:{value:P.ruptura},
+  // Umbral 0.75: medido en GPU, J<0.5 solo ocurre en el 0.01% de texeles
+  // (Temporal) y J nunca baja de 0.46; con 0.5 el labio no se dispararía nunca.
+  uUmbralR:{value:P.umbralRuptura},
+  uEstelaA:{value:new THREE.Vector4(0, -30, 0, 1)},
+  uEstelaB:{value:new THREE.Vector2(P.velBarco, P.intensidadEstela)},
+  uMom0:{value:null}, uMom1:{value:null}, uMom2:{value:null},
+  uSizes:{value:new THREE.Vector4(1200, 180, 30, 3)},
+  uMalla:{value:new THREE.Vector3(256, 0.006, 8)},
+  uSombraTex:{value:sombraRT.texture},
+  uSombra:{value:new THREE.Vector3(0, 0, SOMBRA_RADIO)},
+  uSombraFuerza:{value:P.sombraNubes},
+  uSombraMip:{value:Math.log2(SOMBRA_N)},
+  uInvVP:{value:new THREE.Matrix4()},
+  uRangoMax:{value:MALLA.rangoMax},
+  uWeights:{value:new THREE.Vector3(1, 1, 1)},
+  uFoamMix:{value:new THREE.Vector3(1, 0.85, 0.3)},
+  uDeep:{value:new THREE.Color(P.colorProfundo)},
+  uJerlov:{value:new THREE.Vector3(...JERLOV[P.tipoAgua])},
+  uProfOptica:{value:P.profundidadOptica},
+  uScatter:{value:new THREE.Color(P.colorDispersion)},
+  uFoamCol:{value:new THREE.Color(P.colorEspuma)},
+  uSunCol:{value:new THREE.Color(P.colorSol)},
+  uNormalStrength:{value:P.fuerzaNormales},
+  uMssSub:{value:0},   // lo calcula estimateHs a partir del propio espectro
+  uRoughness:{value:P.rugosidad},
+  uSpecular:{value:P.especular},
+  uReflectivity:{value:P.reflectividad},
+  uSSS:{value:P.subsuperficie},
+  uFoamCut:{value:P.corteEspuma},
+  uCoberturaW:{value:0.02},   // fracción objetivo de Monahan, la pone syncUniforms
+  uEspumaGrano:{value:P.espumaGrano},
+  uDerivaEspuma:{value:new THREE.Vector2()},
+  uFoamSoft:{value:P.suavidadEspuma},
+  uFoamOpacity:{value:P.opacidadEspuma},
+  uFog:{value:P.niebla},
+  uView:{value:0},
+  ...skyLookup
+};
+
+const waterMat = new THREE.ShaderMaterial({
+  vertexShader: WATER_VERT, fragmentShader: WATER_FRAG,
+  uniforms: waterUniforms, side: THREE.DoubleSide
+});
+
+const ocean = new THREE.Mesh(
+  mallaProyectada(MALLA.columnas, MALLA.filas, MALLA.margen), waterMat);
+
+// Paso angular de una celda de la malla, en radianes. Es lo que convierte una
+// distancia en tamaño de celda dentro del shader, así que se rehace cuando cambian
+// el campo visual o la relación de aspecto.
+function pasoAngularMalla(){
+  const ty = Math.tan(camera.fov * PI / 360), ext = 1 + 2 * MALLA.margen;
+  return Math.max(ext * 2 * ty * camera.aspect / (MALLA.columnas - 1),
+                  ext * 2 * ty / (MALLA.filas - 1));
+}
+ocean.frustumCulled = false;
+scene.add(ocean);
+
+/* ============ Flotación y estela (§4.6) ============
+   La flotación necesita la altura en CPU. Leer la GPU cada frame bloquearía el
+   pipeline, así que se hace lo que propone la especificación: sumar en CPU los
+   modos dominantes. Los modos (k, ĥ0) se leen del espectro UNA vez por cada
+   regeneración y se guardan los 96 de más energía por cascada; la evolución
+   temporal es analítica. La estela de Kelvin es el mismo campo en GLSL y en JS. */
+
+// Luces solo para la boya y el barco (el resto de la escena son shaders propios).
+scene.add(new THREE.HemisphereLight(0xbfd4e6, 0x1a2a33, 0.9));
+const solFlot = new THREE.DirectionalLight(0xfff1dc, 1.6);
+scene.add(solFlot); scene.add(solFlot.target);
+
+function sstepJS(a, b, x){
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+// Caché de modos dominantes por cascada: [{kx,kz,ax,ay,bx,by}]. Las amplitudes
+// ya traen uHeight aplicado (viene en el téxel) y van divididas por GAIN; los
+// pesos y fundidos por distancia se aplican al muestrear, como en WATER_VERT.
+const cpuMar = { N: 0, nc: 0, modos: null };
+const MODOS_POR_CASCADA = 256;
+
+function refrescaCpuMar(){
+  const N = P.resolucion, flota = RT_TYPE === THREE.FloatType;
+  cpuMar.modos = [];
+  for (let ci = 0; ci < sim.cascades.length; ci++){
+    const cas = sim.cascades[ci], dk = 2 * PI / cas.L;
+    const buf = flota ? new Float32Array(N * N * 4) : new Uint16Array(N * N * 4);
+    renderer.readRenderTargetPixels(cas.h0, 0, 0, N, N, buf);
+    const val = i => (flota ? buf[i] : THREE.DataUtils.fromHalfFloat(buf[i])) / GAIN;
+    const arr = [];
+    for (let iy = 1; iy < N; iy++) for (let ix = 1; ix < N; ix++){ // 0 = Nyquist anulada
+      const o = (iy * N + ix) * 4;
+      const ax = val(o), ay = val(o + 1), cx = val(o + 2), cy = val(o + 3);
+      const e = ax * ax + ay * ay + cx * cx + cy * cy;
+      if (e < 1e-24) continue;
+      arr.push({ e, kx: (ix - N / 2) * dk, kz: (iy - N / 2) * dk, ax, ay, bx: cx, by: -cy });
+    }
+    arr.sort((p, q) => q.e - p.e);
+    cpuMar.modos.push(arr.slice(0, MODOS_POR_CASCADA));
+  }
+  cpuMar.N = N; cpuMar.nc = sim.cascades.length;
+}
+
+// Signo de la fase espacial, calibrado contra la GPU (ver informe §4.6).
+const SIGNO_FASE = -1;
+
+function alturaOleajeCPU(x, z, signo){
+  const s = (signo === undefined) ? SIGNO_FASE : signo;
+  if (!cpuMar.modos || cpuMar.N !== P.resolucion || cpuMar.nc !== sim.cascades.length)
+    refrescaCpuMar();
+  const t = sim.time, D = P.profundidad;
+  const dist = Math.hypot(x - camera.position.x, z - camera.position.z);
+  const fades = [1, 1 - sstepJS(700, 2600, dist), 1 - sstepJS(110, 620, dist)];
+  const pesos = [P.peso0, P.peso1, P.peso2];
+  let h = 0;
+  for (let ci = 0; ci < cpuMar.modos.length; ci++){
+    const w = pesos[ci] * fades[ci];
+    if (w === 0) continue;
+    let hc = 0;
+    for (const m of cpuMar.modos[ci]){
+      const kl = Math.hypot(m.kx, m.kz);
+      const om = Math.sqrt(9.81 * kl * Math.tanh(Math.min(kl * D, 20)));
+      const f1 = om * t - s * (m.kx * x + m.kz * z);
+      const f2 = om * t + s * (m.kx * x + m.kz * z);
+      hc += (m.ax * Math.cos(f1) - m.ay * Math.sin(f1))
+          + (m.bx * Math.cos(f2) - m.by * Math.sin(f2));
+    }
+    h += w * hc;
+  }
+  return h;
+}
+
+// Réplica exacta en JS de estelaKelvin (GLSL): misma fórmula, mismos bordes.
+function estelaJS(x, z, bx, bz, dx, dz, vel, amp){
+  const V = Math.max(vel, 0.5);
+  const rx = x - bx, rz = z - bz;
+  const s = rx * dx + rz * dz;
+  if (s > 2.0) return 0;
+  const atras = Math.max(-s, 0);
+  const lx = rx - dx * s, lz = rz - dz * s;
+  const l = Math.hypot(lx, lz);
+  const ancho = 0.364 * atras + 4.0;
+  const brazo = l / Math.max(ancho, 1e-3);
+  const dentro = (1 - sstepJS(0.55, 1.0, brazo)) * (0.45 + 0.55 * sstepJS(0, 0.5, brazo));
+  if (dentro <= 0.001) return 0;
+  const k = 9.81 / (V * V);
+  const fase = k * (atras + (l * l) / Math.max(atras * 2.0, 4.0));
+  return amp * Math.min(V * V * 0.004, 0.5) * dentro * dentro
+       * (1 / (1 + atras / 60)) * Math.cos(fase);
+}
+
+function muestreaAltura(x, z, conEstela){
+  let h = alturaOleajeCPU(x, z);
+  if (conEstela === undefined || conEstela)
+    h += estelaJS(x, z, estadoBarco.x, estadoBarco.z, estadoBarco.dx, estadoBarco.dz,
+                  estadoBarco.vel, P.flotadores ? P.intensidadEstela : 0);
+  return h;
+}
+
+/* Boya y barco de juguete. La boya está fija en xz; el barco da vueltas a un
+   círculo y arrastra la estela. Ambos cabecean con la altura muestreada. */
+const boya = new THREE.Group();
+{
+  const rojo = new THREE.MeshStandardMaterial({ color: 0xc23b2e, roughness: 0.6 });
+  const blanco = new THREE.MeshStandardMaterial({ color: 0xe8ecef, roughness: 0.6 });
+  const cuerpo = new THREE.Mesh(new THREE.SphereGeometry(0.55, 20, 14), rojo);
+  cuerpo.position.y = 0.25; cuerpo.scale.y = 1.15; boya.add(cuerpo);
+  const franja = new THREE.Mesh(new THREE.CylinderGeometry(0.565, 0.565, 0.22, 20), blanco);
+  franja.position.y = 0.35; boya.add(franja);
+  const mastil = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.1, 10), blanco);
+  mastil.position.y = 1.1; boya.add(mastil);
+  const luz = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffd34d }));
+  luz.position.y = 1.72; boya.add(luz);
+}
+boya.position.set(20, 0, 5);
+scene.add(boya);
+
+const barco = new THREE.Group();
+{
+  const cascoMat = new THREE.MeshStandardMaterial({ color: 0x1e4d6b, roughness: 0.55 });
+  const cubMat = new THREE.MeshStandardMaterial({ color: 0xe8ecef, roughness: 0.6 });
+  const casco = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.0, 4.4), cascoMat);
+  casco.position.y = 0.35; barco.add(casco);
+  const proa = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 1.19, 1.0, 4, 1), cascoMat);
+  proa.position.set(0, 0.35, 2.9); proa.rotation.y = Math.PI / 4; proa.scale.set(0.72, 1, 1.1);
+  barco.add(proa);
+  const cabina = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.85, 1.7), cubMat);
+  cabina.position.set(0, 1.25, -0.4); barco.add(cabina);
+  const mastil = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.6, 8), cubMat);
+  mastil.position.set(0, 2.1, -0.4); barco.add(mastil);
+}
+scene.add(barco);
+
+const estadoBarco = { ang: 0.6, x: 0, z: -30, dx: 0, dz: 1, vel: P.velBarco };
+const CENTRO_BARCO = { x: 0, z: -30 }, RADIO_BARCO = 55;
+
+// Apoya un flotador sobre el mar: arfada al centro y cabeceo/balanceo por
+// diferencias proa-popa y babor-estribor, todo suavizado para no vibrar.
+function posaFlotador(obj, x, z, hx, hz, d, dt){
+  const hC = muestreaAltura(x, z, true);
+  const hF = muestreaAltura(x + hx * d, z + hz * d, true);
+  const hA = muestreaAltura(x - hx * d, z - hz * d, true);
+  const hB = muestreaAltura(x - hz * d, z + hx * d, true);
+  const hE = muestreaAltura(x + hz * d, z - hx * d, true);
+  const k = dt > 0 ? Math.min(1, dt * 2.5) : 1;
+  obj.position.set(x, obj.position.y + (hC - obj.position.y) * k, z);
+  const cabeceo = Math.max(-0.6, Math.min(0.6, Math.atan2(hA - hF, 2 * d)));
+  const balanceo = Math.max(-0.6, Math.min(0.6, Math.atan2(hB - hE, 2 * d)));
+  obj.rotation.y = Math.atan2(hx, hz);
+  obj.rotation.x += (cabeceo - obj.rotation.x) * k;
+  obj.rotation.z += (balanceo - obj.rotation.z) * k;
+}
+
+function actualizaBarco(dt){
+  estadoBarco.vel = P.velBarco;
+  estadoBarco.ang += (estadoBarco.vel / RADIO_BARCO) * dt;
+  const a = estadoBarco.ang;
+  estadoBarco.x = CENTRO_BARCO.x + Math.cos(a) * RADIO_BARCO;
+  estadoBarco.z = CENTRO_BARCO.z + Math.sin(a) * RADIO_BARCO;
+  estadoBarco.dx = -Math.sin(a); estadoBarco.dz = Math.cos(a);
+  posaFlotador(barco, estadoBarco.x, estadoBarco.z, estadoBarco.dx, estadoBarco.dz, 2.2, dt);
+}
+
+function actualizaBoya(dt){
+  posaFlotador(boya, 20, 5, 0, 1, 1.2, dt);
+}
+
+/* Rocío: nube de puntos fija alrededor de la cámara (§4.5). */
+const ROCIO_N = 3500;
+const rocioGeo = new THREE.BufferGeometry();
+{
+  const pos0 = new Float32Array(ROCIO_N * 3); // exigido por three, lo coloca el shader
+  const sem = new Float32Array(ROCIO_N * 4);
+  let s = 1234567;
+  const rnd = () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296;
+  for (let i = 0; i < ROCIO_N * 4; i++) sem[i] = rnd();
+  rocioGeo.setAttribute('position', new THREE.BufferAttribute(pos0, 3));
+  rocioGeo.setAttribute('aSemilla', new THREE.BufferAttribute(sem, 4));
+}
+const rocioUniforms = {
+  uDisp: { value: null }, uNorm: { value: null },
+  uParche: { value: 180 }, uTiempo: { value: 0 },
+  uCantidad: { value: P.rocio }, uUmbral: { value: P.umbralRocio },
+  uVelViento: { value: P.velocidadViento },
+  uViento: { value: new THREE.Vector2(1, 0) },
+  uFrente: { value: new THREE.Vector3(0, 0, -1) },
+  uPix: { value: renderer.getDrawingBufferSize(new THREE.Vector2()).y / (2 * Math.tan(camera.fov * PI / 360)) },
+};
+const rocioMat = new THREE.ShaderMaterial({
+  vertexShader: ROCIO_VERT, fragmentShader: ROCIO_FRAG,
+  uniforms: rocioUniforms, transparent: true,
+  blending: THREE.AdditiveBlending, depthWrite: false,
+});
+const rocio = new THREE.Points(rocioGeo, rocioMat);
+rocio.frustumCulled = false;
+rocio.renderOrder = 2;
+scene.add(rocio);
+let rocioT = 0;
+const _frente = new THREE.Vector3(0, 0, -1);
+
+/* ---------------------------- Post-proceso -----------------------------
+   La escena se dibuja en HDR lineal con MSAA; el bloom trabaja sobre valores
+   por encima de 1 y el tonemapping ACES se aplica al final, una sola vez.
+   (Los include de tonemapping de los materiales se anulan solos al pintar
+   sobre un render target, así que no hay doble conversión.) */
+const _bufSize = renderer.getDrawingBufferSize(new THREE.Vector2());
+const composerRT = new THREE.WebGLRenderTarget(_bufSize.x, _bufSize.y, {
+  type: THREE.HalfFloatType, format: THREE.RGBAFormat, samples: 4,
+  minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter
+});
+composerRT.texture.colorSpace = THREE.NoColorSpace;
+
+const composer = new EffectComposer(renderer, composerRT);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(
+  new THREE.Vector2(_bufSize.x, _bufSize.y), P.bloom, P.bloomRadio, P.bloomUmbral);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+/* ------------------------------- Estado -------------------------------- */
+let sim = null;
+let hsDirty = true;
+let hsValue = 0;
+let swellA = 0;
+let skySig = '';
+let cloudT = 0;
+let espumaT = 0;
+let bakeTimer = 1;
+
+makeSkyRT(P.resolucionCielo);
+
+function swellPeak(){ return Math.pow(2 * PI / Math.max(P.swellPeriodo, 1), 2) / 9.81; }
+
+
+/* ∫Φ dφ del reparto direccional artístico. Normalizar con esto es lo que hace que
+   alineación y contraviento redistribuyan energía en vez de cambiar la altura del mar.
+   Es JS puro y lo usan tanto el uniform del shader como estimateHs, así que no hay dos
+   versiones que puedan divergir. */
+function normDireccion(){
+  const s = P.alineacion, b = P.contraviento, n = 2048;
+  let t = 0;
+  for (let i = 0; i < n; i++){
+    const c = Math.cos((i + 0.5) * 2 * PI / n);
+    let w = Math.pow(Math.abs(c), s);
+    if (c < 0) w *= b;
+    t += w;
+  }
+  return t * 2 * PI / n;
+}
+
+/* Núcleo del espectro de Elfouhaily, término a término igual que el shader. Devuelve
+   la curvatura B(k) y el Δ(k) del reparto direccional. Lo comparten la suma sobre la
+   rejilla y la integral continua de la cola: una sola copia. */
+function nucleoElfouhaily(U, om){
+  const Cd = (0.8 + 0.065 * U) * 1e-3;
+  const us = U * Math.sqrt(Cd);
+  const kp = 9.81 * om * om / (U * U);
+  const cp = U / om;
+  const gam = om < 1 ? 1.7 : 1.7 + 6 * Math.log10(om);
+  const sig = 0.08 * (1 + 4 / (om * om * om));
+  const am  = 0.01 * (1 + 3 * Math.log(Math.max(us / 0.23, 1e-3)));
+  return function (kl, kk){
+    const c   = Math.sqrt(9.81 / kl * (1 + kk / (363 * 363)));
+    const sq  = Math.sqrt(kl / kp);
+    const Lpm = Math.exp(-1.25 * (kp / kl) * (kp / kl));
+    const Jp  = Math.pow(gam, Math.exp(-((sq - 1) * (sq - 1)) / (2 * sig * sig)));
+    const Fp  = Lpm * Jp * Math.exp(-om / Math.sqrt(10) * (sq - 1));
+    const Bl  = 0.5 * 0.006 * Math.sqrt(om) * (cp / c) * Fp;
+    const Bh  = 0.5 * am * (0.23 / c) * Jp * Lpm * Math.exp(-0.25 * (kl / 363 - 1) * (kl / 363 - 1));
+    const arg = Math.min(0.1732868 + 4 * Math.pow(c / cp, 2.5)
+                         + (0.13 * us / 0.23) * Math.pow(0.23 / c, 2.5), 20);
+    return { B: Bl + Bh, D: Math.tanh(arg) };
+  };
+}
+
+/* Altura significativa Hs = 4σ, integrando el mismo espectro que usa el
+   shader sobre las bandas reales de cada cascada. Nada de constantes mágicas.
+   De paso saca la pendiente cuadrática media que la rejilla no puede llevar y la
+   entrega a la rugosidad del agua (uMssSub). */
+function estimateHs(){
+  const rad = P.direccionViento * PI / 180;
+  const wx = Math.cos(rad), wz = Math.sin(rad);
+  const sr = P.swellDireccion * PI / 180;
+  const sx = Math.cos(sr), sz = Math.sin(sr);
+  const sup2 = P.corteOndaCorta * P.corteOndaCorta;
+  const pesos = [P.peso0, P.peso1, P.peso2];
+  const N = P.resolucion;
+  const kp = swellPeak();
+  const om = P.madurez;
+  const U = Math.max(P.velocidadViento, 0.5);
+  // Núcleo del espectro y normalización direccional, los mismos que alimentan al shader.
+  const nuc = nucleoElfouhaily(U, om);
+  const NDIR = normDireccion();
+  // La constante de calibración se lee del propio uniform del shader: si uno cambia,
+  // el otro lo sigue y el instrumento no empieza a mentir (restricción 5).
+  const CAL = sim.matH0.uniforms.uAmp.value;
+
+  let windVar = 0, shapeRaw = 0, shapeW = 0, mssRejilla = 0;
+
+  for (let ci = 0; ci < sim.cascades.length; ci++){
+    const cas = sim.cascades[ci];
+    const dk = 2 * PI / cas.L;
+    const w2 = pesos[ci] * pesos[ci];
+    const sw = Math.max(P.swellAncho * kp, 1.3 * dk);   // igual que en el shader
+    let sumW = 0, sumS = 0, sumM = 0;
+
+    for (let iy = 1; iy < N; iy++){          // iy/ix desde 1: fila de Nyquist anulada
+      const kz = (iy - N / 2) * dk;
+      for (let ix = 1; ix < N; ix++){
+        const kx = (ix - N / 2) * dk;
+        const kk = kx * kx + kz * kz;
+        if (kk < 1e-12) continue;
+        const kl = Math.sqrt(kk);
+        if (kl < cas.kmin || kl > cas.kmax) continue;
+
+        // Reparto direccional normalizado, término a término igual que en el shader:
+        // Φ = Δ·artística/uDirNorm + (1−Δ)/2π, que integra 1 en φ.
+        const nk = nuc(kl, kk);
+        let s = CAL * nk.B / (kk * kk);
+        const d = (kx * wx + kz * wz) / kl;
+        let art = Math.pow(Math.abs(d), P.alineacion);
+        if (d < 0) art *= P.contraviento;
+        s *= nk.D * (art / NDIR) + (1 - nk.D) * (0.5 / PI);
+        s *= Math.exp(-kk * sup2);
+        sumW += s;
+        sumM += s * kk;
+
+        const rel = (kl - kp) / sw;
+        if (Math.abs(rel) <= 4){
+          const ds = (kx * sx + kz * sz) / kl;
+          if (ds > 0) sumS += Math.exp(-0.5 * rel * rel) * Math.pow(ds, P.swellDispersion) / kl;
+        }
+      }
+    }
+    windVar    += sumW * dk * dk * w2;
+    mssRejilla += sumM * dk * dk * w2;
+    shapeRaw   += sumS * dk * dk;
+    shapeW     += sumS * dk * dk * w2;
+  }
+
+  // El swell se normaliza contra la rejilla real, así que la altura que pides
+  // es la que sale por muy grueso que sea el muestreo en esa banda.
+  const objetivo = Math.pow(P.swellAltura / 4, 2);
+  swellA = shapeRaw > 1e-14 ? objetivo / shapeRaw : 0;
+
+  hsValue = 4 * Math.sqrt(Math.max(windVar + swellA * shapeW, 0)) * P.escalaAltura;
+
+  // Pendiente cuadrática media del espectro completo. Como el reparto direccional
+  // integra 1 en φ, ∬k²Ψ dkx dkz se reduce a ∫B(k)/k dk y no queda parte angular.
+  // Lo que la rejilla no lleva (más de la mitad a viento 12) va a la rugosidad del
+  // agua, que es donde gobierna la estadística del brillo del sol.
+  let mssTotal = 0;
+  {
+    const n = 4000, k0 = 1e-3, lg = Math.log(3000 / k0);
+    for (let i = 0; i < n; i++){
+      const kl = k0 * Math.exp(lg * (i + 0.5) / n);
+      mssTotal += CAL * nuc(kl, kl * kl).B / kl * (kl * lg / n);
+    }
+  }
+  // Pesado con la cascada más fina, que es la banda que la cola continúa: si sus olas
+  // se apagan con el peso, su cola no puede seguir rugosa.
+  const wf = [P.peso0, P.peso1, P.peso2][sim.cascades.length - 1];
+  waterUniforms.uMssSub.value = Math.max(mssTotal - mssRejilla, 0)
+    * wf * wf * P.escalaAltura * P.escalaAltura * P.varianzaSubMalla;
+}
+
+function buildSim(){
+  if (sim) sim.dispose();
+  sim = new OceanSim(P.resolucion, P.cascadas);
+  // El nivel máximo de mipmap del desplazamiento depende de la resolución FFT.
+  waterUniforms.uMalla.value.set(P.resolucion, pasoAngularMalla(), Math.log2(P.resolucion));
+  applyBands();
+  sim.markDirty();
+  document.getElementById('hRes').textContent =
+    P.resolucion + '² × ' + P.cascadas + ' cascadas';
+}
+
+function applyBands(){
+  const sizes = [P.parche0, P.parche1, P.parche2].slice(0, P.cascadas);
+  const cuts  = [P.corteLambda1, P.corteLambda2];
+  sim.setBands(sizes, cuts);
+  waterUniforms.uSizes.value.set(sizes[0], sizes[1] || 1, sizes[2] || 1, P.cascadas);
+  hsDirty = true;
+}
+
+function updateSun(){
+  const phi = (90 - P.elevacionSol) * PI / 180;
+  const theta = P.azimutSol * PI / 180;
+  sunDir.setFromSphericalCoords(1, phi, theta);
+}
+
+function syncUniforms(){
+  waterUniforms.uWeights.value.set(P.peso0, P.peso1, P.peso2);
+  waterUniforms.uFoamMix.value.set(1.0, 0.85, P.espumaDetalle);
+  waterUniforms.uDeep.value.set(P.colorProfundo);
+  waterUniforms.uJerlov.value.set(...(JERLOV[P.tipoAgua] || JERLOV['II']));
+  waterUniforms.uProfOptica.value = P.profundidadOptica;
+  waterUniforms.uScatter.value.set(P.colorDispersion);
+  waterUniforms.uFoamCol.value.set(P.colorEspuma);
+  waterUniforms.uSunCol.value.set(P.colorSol);
+  waterUniforms.uNormalStrength.value = P.fuerzaNormales;
+  waterUniforms.uRoughness.value = P.rugosidad;
+  waterUniforms.uSpecular.value = P.especular;
+  waterUniforms.uReflectivity.value = P.reflectividad;
+  waterUniforms.uSSS.value = P.subsuperficie;
+  waterUniforms.uFoamCut.value = P.corteEspuma;
+  waterUniforms.uEspumaGrano.value = P.espumaGrano;
+  // Ley de cabrillas de Monahan y O'Muircheartaigh (1980): la fracción de superficie
+  // cubierta de espuma es W = 3.84e-6·U^3.41. Se topa en 0.30 porque el ajuste se hizo
+  // con vientos por debajo de 20 m/s y por encima se dispara. El umbral que deja esa
+  // fracción por encima lo deduce el propio shader de dos momentos del campo.
+  waterUniforms.uCoberturaW.value =
+    Math.min(3.84e-6 * Math.pow(Math.max(P.velocidadViento, 1), 3.41), 0.30);
+  waterUniforms.uFoamSoft.value = P.suavidadEspuma;
+  waterUniforms.uFoamOpacity.value = P.opacidadEspuma;
+  waterUniforms.uFog.value = P.niebla;
+  // Depende del campo visual y de la relación de aspecto, así que se rehace aquí
+  // en vez de en cada sitio que los toca.
+  waterUniforms.uMalla.value.y = pasoAngularMalla();
+  const rv2 = P.direccionViento * PI / 180;
+  waterUniforms.uViento.value.set(Math.cos(rv2), Math.sin(rv2));
+  waterUniforms.uRuptura.value = P.ruptura;
+  waterUniforms.uUmbralR.value = P.umbralRuptura;
+  rocioUniforms.uCantidad.value = P.rocio;
+  rocioUniforms.uUmbral.value = P.umbralRocio;
+  rocioUniforms.uVelViento.value = P.velocidadViento;
+  rocioUniforms.uViento.value.set(Math.cos(rv2), Math.sin(rv2));
+  waterUniforms.  uView.value = { final:0, normales:1, espuma:2, altura:3, pendiente:4, varianza:5 }[P.vista] || 0;
+
+  skyPhys.uTurbidity.value = P.turbidez;
+  skyPhys.uRayleigh.value = P.rayleigh;
+  skyPhys.uMie.value = P.mie;
+  skyPhys.uMieG.value = P.mieG;
+  skyPhys.uCloudCover.value = P.nubesCobertura;
+  skyPhys.uCloudDensity.value = P.nubesDensidad;
+  skyPhys.uCloudHeight.value = P.nubesAltura;
+  skyPhys.uCloudScale.value = P.nubesEscala;
+  skyPhys.uCirrus.value = P.nubesCirros;
+  skyMat.uniforms.uSunDiskGain.value = P.discoSolar;
+  waterUniforms.uSombraFuerza.value = P.sombraNubes;
+
+  bloomPass.strength  = P.bloom;
+  bloomPass.radius    = P.bloomRadio;
+  bloomPass.threshold = P.bloomUmbral / Math.max(P.exposicion, 0.02);
+  bloomPass.enabled   = P.bloom > 0.001;
+
+  renderer.toneMappingExposure = P.exposicion;
+  waterMat.wireframe = P.malla;
+  controls.autoRotate = P.autoRotar;
+}
+
+buildSim();
+updateSun();
+syncUniforms();
+
+/* -------------------------------- GUI ---------------------------------- */
+const gui = new GUI({ title: 'Océano', width: 306 });
+
+const gSim = gui.addFolder('Oleaje');
+gSim.add(P, 'velocidadViento', 1, 32, 0.1).name('viento (m/s)').onChange(() => sim.markDirty());
+gSim.add(P, 'direccionViento', 0, 360, 1).name('dirección (°)').onChange(() => sim.markDirty());
+gSim.add(P, 'alineacion', 0.5, 12, 0.1).name('alineación al viento').onChange(() => sim.markDirty());
+gSim.add(P, 'contraviento', 0, 1, 0.01).name('olas contra viento').onChange(() => sim.markDirty());
+gSim.add(P, 'madurez', 0.84, 5, 0.01).name('madurez del mar (Ω)').onChange(() => sim.markDirty());
+gSim.add(P, 'escalaAltura', 0.1, 3, 0.01).name('escala de altura').onChange(() => sim.markDirty());
+gSim.add(P, 'choppiness', 0, 2.5, 0.01).name('choppiness λ');
+gSim.add(P, 'profundidad', 3, 2000, 1).name('profundidad (m)');
+gSim.add(P, 'corteOndaCorta', 0, 0.4, 0.005).name('corte capilar (m)').onChange(() => sim.markDirty());
+gSim.add(P, 'escalaTiempo', 0, 3, 0.01).name('velocidad tiempo');
+gSim.add(P, 'semilla', 1, 999, 1).name('semilla').onChange(() => sim.markDirty());
+gSim.add(P, 'pausa').name('pausar');
+
+const gCas = gui.addFolder('Cascadas');
+gCas.add(P, 'resolucion', [64, 128, 256, 512]).name('resolución FFT').onChange(buildSim);
+gCas.add(P, 'cascadas', [1, 2, 3]).name('nº de cascadas').onChange(buildSim);
+gCas.add(P, 'parche0', 200, 4000, 10).name('parche 1 (m)').onChange(applyBands);
+gCas.add(P, 'parche1', 40, 800, 5).name('parche 2 (m)').onChange(applyBands);
+gCas.add(P, 'parche2', 5, 200, 1).name('parche 3 (m)').onChange(applyBands);
+gCas.add(P, 'corteLambda1', 10, 400, 1).name('corte 1→2 (m)').onChange(applyBands);
+gCas.add(P, 'corteLambda2', 0.5, 40, 0.1).name('corte 2→3 (m)').onChange(applyBands);
+gCas.add(P, 'peso0', 0, 2, 0.01).name('peso 1').onChange(() => hsDirty = true);
+gCas.add(P, 'peso1', 0, 2, 0.01).name('peso 2').onChange(() => hsDirty = true);
+gCas.add(P, 'peso2', 0, 2, 0.01).name('peso 3').onChange(() => hsDirty = true);
+gCas.close();
+
+const gFoam = gui.addFolder('Espuma');
+gFoam.add(P, 'umbralJacobiano', 0.2, 1.6, 0.01).name('umbral de plegado');
+gFoam.add(P, 'ganancia', 0, 4, 0.01).name('generación');
+gFoam.add(P, 'disipacion', 0, 2, 0.01).name('disipación / s');
+gFoam.add(P, 'derivaEspuma', 0, 2, 0.01).name('deriva de espuma (m/s)');
+gFoam.add(P, 'corteEspuma', 0, 3, 0.01).name('cobertura (×Monahan)');
+gFoam.add(P, 'espumaGrano', 0, 1, 0.01).name('grano de espuma');
+gFoam.add(P, 'espumaDetalle', 0, 1, 0.01).name('espuma de detalle');
+gFoam.add(P, 'suavidadEspuma', 0.05, 2, 0.01).name('suavidad del borde');
+gFoam.add(P, 'opacidadEspuma', 0, 1, 0.01).name('opacidad');
+gFoam.addColor(P, 'colorEspuma').name('color');
+gFoam.close();
+
+const gSwell = gui.addFolder('Mar de fondo');
+const swOn = () => sim.markDirty();
+gSwell.add(P, 'swellAltura', 0, 8, 0.05).name('altura Hs (m)').onChange(swOn);
+gSwell.add(P, 'swellPeriodo', 6, 22, 0.1).name('periodo (s)').onChange(swOn);
+gSwell.add(P, 'swellDireccion', 0, 360, 1).name('dirección (°)').onChange(swOn);
+gSwell.add(P, 'swellDispersion', 2, 120, 1).name('concentración').onChange(swOn);
+gSwell.add(P, 'swellAncho', 0.02, 0.6, 0.01).name('ancho de banda').onChange(swOn);
+
+const gClouds = gui.addFolder('Nubes');
+gClouds.add(P, 'nubesCobertura', 0, 1, 0.01).name('cobertura');
+gClouds.add(P, 'nubesDensidad', 0, 1.5, 0.01).name('densidad');
+gClouds.add(P, 'nubesEscala', 0.2, 4, 0.05).name('escala');
+gClouds.add(P, 'nubesAltura', 400, 6000, 50).name('altura (m)');
+gClouds.add(P, 'nubesCirros', 0, 1, 0.01).name('cirros');
+gClouds.add(P, 'sombraNubes', 0, 1, 0.01).name('sombra sobre el mar');
+gClouds.add(P, 'nubesVelocidad', 0, 6, 0.05).name('deriva');
+gClouds.add(P, 'resolucionCielo', [512, 1024, 2048]).name('resolución del cielo')
+       .onChange(v => makeSkyRT(+v));
+
+const gPost = gui.addFolder('Brillo');
+gPost.add(P, 'bloom', 0, 2.5, 0.01).name('bloom');
+gPost.add(P, 'bloomUmbral', 0.5, 12, 0.1).name('umbral');
+gPost.add(P, 'bloomRadio', 0, 1, 0.01).name('radio');
+gPost.add(P, 'discoSolar', 0, 120, 1).name('disco solar');
+gPost.close();
+
+const gSky = gui.addFolder('Cielo y sol');
+gSky.add(P, 'elevacionSol', -4, 89, 0.1).name('elevación (°)').onChange(updateSun);
+gSky.add(P, 'azimutSol', 0, 360, 0.5).name('azimut (°)').onChange(updateSun);
+gSky.add(P, 'turbidez', 1, 20, 0.1).name('turbidez');
+gSky.add(P, 'rayleigh', 0, 5, 0.01).name('rayleigh');
+gSky.add(P, 'mie', 0, 0.06, 0.0005).name('mie');
+gSky.add(P, 'mieG', 0, 0.99, 0.01).name('mie G');
+gSky.add(P, 'exposicion', 0.05, 2, 0.01).name('exposición');
+gSky.addColor(P, 'colorSol').name('color del sol');
+
+const gWater = gui.addFolder('Agua');
+gWater.addColor(P, 'colorProfundo').name('color profundo');
+gWater.add(P, 'tipoAgua', Object.keys(JERLOV)).name('tipo de agua (Jerlov)');
+gWater.add(P, 'profundidadOptica', 1, 30, 0.5).name('profundidad óptica (m)');
+gWater.addColor(P, 'colorDispersion').name('color de dispersión');
+gWater.add(P, 'subsuperficie', 0, 3, 0.01).name('subsuperficie');
+gWater.add(P, 'rugosidad', 0.01, 0.4, 0.005).name('rugosidad');
+gWater.add(P, 'varianzaSubMalla', 0, 2, 0.01).name('rugosidad sub-malla')
+      .onChange(() => hsDirty = true);
+gWater.add(P, 'especular', 0, 3, 0.01).name('brillo solar');
+gWater.add(P, 'reflectividad', 0, 1.5, 0.01).name('reflectividad');
+gWater.add(P, 'fuerzaNormales', 0, 3, 0.01).name('fuerza de normales');
+gWater.add(P, 'niebla', 0, 0.001, 0.00001).name('niebla');
+gWater.add(P, 'ruptura', 0, 1.5, 0.01).name('labio de rotura');
+gWater.add(P, 'umbralRuptura', 0, 1.2, 0.01).name('umbral del labio (J)');
+
+const gRocio = gui.addFolder('Rocío');
+gRocio.add(P, 'rocio', 0, 1, 0.01).name('rocío arrancado');
+gRocio.add(P, 'umbralRocio', 0.3, 1.2, 0.01).name('umbral del rocío (J)');
+gRocio.close();
+
+const gFlota = gui.addFolder('Flotación y estela');
+gFlota.add(P, 'flotadores').name('mostrar boya y barco');
+gFlota.add(P, 'velBarco', 0, 12, 0.1).name('velocidad del barco (m/s)');
+gFlota.add(P, 'intensidadEstela', 0, 1.5, 0.01).name('intensidad de estela');
+gFlota.close();
+
+const gView = gui.addFolder('Vista');
+gView.add(P, 'fov', 20, 100, 1).name('campo visual').onChange(v => { camera.fov = v; camera.updateProjectionMatrix(); const b2 = renderer.getDrawingBufferSize(new THREE.Vector2()); rocioUniforms.uPix.value = b2.y / (2 * Math.tan(v * PI / 360)); });
+  gView.add(P, 'vista', ['final','normales','espuma','altura','pendiente','varianza']).name('capa');
+gView.add(P, 'malla').name('wireframe');
+gView.add(P, 'autoRotar').name('orbitar solo');
+gView.close();
+
+/* ----------------------------- Ajustes previos -------------------------- */
+const PRESETS = {
+  'Calma glaseada':    { velocidadViento:5, alineacion:6, escalaAltura:0.8, choppiness:0.7, corteEspuma:1.0, espumaDetalle:0.1,
+                         elevacionSol:26, turbidez:3, rugosidad:0.045, exposicion:0.6, colorProfundo:'#062a38',
+                         tipoAgua:'I (oceánica)', profundidadOptica:10,
+                         swellAltura:0.5, swellPeriodo:15, swellDispersion:60,
+                         nubesCobertura:0.22, nubesDensidad:0.8, nubesCirros:0.45, nubesEscala:1.4,
+                         bloom:0.50, bloomUmbral:5.4, discoSolar:22 },
+  'Brisa de tarde':    { velocidadViento:12, alineacion:4, escalaAltura:1.0, choppiness:1.3, corteEspuma:1.0, espumaDetalle:0.30,
+                         elevacionSol:11, turbidez:4, rugosidad:0.075, exposicion:0.62, colorProfundo:'#04202c',
+                         tipoAgua:'II', profundidadOptica:8,
+                         swellAltura:1.2, swellPeriodo:13, swellDispersion:34,
+                         nubesCobertura:0.42, nubesDensidad:1.0, nubesCirros:0.30, nubesEscala:1.0,
+                         bloom:0.55, bloomUmbral:5.0, discoSolar:24 },
+  'Mar picado':        { velocidadViento:19, alineacion:3, escalaAltura:1.1, choppiness:1.55, corteEspuma:1.0, espumaDetalle:0.35,
+                         elevacionSol:34, turbidez:6, rugosidad:0.10, exposicion:0.5, colorProfundo:'#0a2733',
+                         tipoAgua:'II', profundidadOptica:7,
+                         swellAltura:2.2, swellPeriodo:12, swellDispersion:24,
+                         nubesCobertura:0.55, nubesDensidad:1.1, nubesCirros:0.20, nubesEscala:0.9,
+                         bloom:0.50, bloomUmbral:5.6, discoSolar:20 },
+  'Temporal':          { velocidadViento:26, alineacion:2.2, escalaAltura:1.05, choppiness:1.75, corteEspuma:1.0,
+                         ganancia:1.7, disipacion:0.22, espumaDetalle:0.45, elevacionSol:7, turbidez:12,
+                         rayleigh:1.2, rugosidad:0.15, exposicion:0.45,
+                         colorProfundo:'#132630', colorDispersion:'#2c6b6a',
+                          ruptura: 0.5,
+                          rocio: 0.6,
+                          tipoAgua:'5C', profundidadOptica:3,
+                         swellAltura:4.5, swellPeriodo:15, swellDispersion:14,
+                         nubesCobertura:0.80, nubesDensidad:1.5, nubesCirros:0.0, nubesEscala:1.1,
+                         nubesAltura:1500, nubesVelocidad:3.0, bloom:0.40, bloomUmbral:6.0, discoSolar:8 },
+  'Atardecer':         { velocidadViento:10, alineacion:5, escalaAltura:1.0, choppiness:1.2, corteEspuma:1.0, espumaDetalle:0.22,
+                         elevacionSol:1.2, azimutSol:250, turbidez:8, rayleigh:3.2, mie:0.012,
+                         exposicion:0.75, rugosidad:0.06, colorProfundo:'#08161f', colorSol:'#ffcf9a',
+                         tipoAgua:'II', profundidadOptica:8,
+                         swellAltura:1.6, swellPeriodo:14, swellDispersion:40,
+                         nubesCobertura:0.50, nubesDensidad:1.0, nubesCirros:0.6, nubesEscala:1.6,
+                         nubesAltura:2600, bloom:0.80, bloomUmbral:5.0, discoSolar:34 },
+  'Caribe':            { velocidadViento:8, alineacion:5, escalaAltura:0.7, choppiness:0.95, corteEspuma:1.0,
+                         espumaDetalle:0.15, profundidad:14, elevacionSol:58, turbidez:2.4, exposicion:0.55,
+                         colorProfundo:'#0a5f72', colorDispersion:'#25c4a8', rugosidad:0.05,
+                         tipoAgua:'IB', profundidadOptica:12,
+                         swellAltura:0.6, swellPeriodo:11, swellDispersion:50,
+                         nubesCobertura:0.34, nubesDensidad:1.2, nubesCirros:0.15, nubesEscala:0.7,
+                         nubesAltura:1200, bloom:0.55, bloomUmbral:5.4, discoSolar:26 },
+};
+
+const actions = {
+  preajuste: 'Brisa de tarde',
+  nuevaSemilla(){ P.semilla = 1 + Math.floor(Math.random() * 998); sim.markDirty(); refresh(); },
+  reiniciarCamara(){ camera.position.set(0, 14, 85); controls.target.set(0, 6, 0); }
+};
+
+function applyPreset(name){
+  Object.assign(P, PRESETS[name] || {});
+  if (!('rocio' in (PRESETS[name] || {}))) P.rocio = 0; // el rocío es solo del Temporal
+  // Los preajustes definen el mar completo: los pesos se restauran salvo que el
+  // preajuste diga otra cosa. Sin esto, tocar los pesos a 0 y cambiar de
+  // preajuste dejaba el mar plano con un Hs≈0 que parecía un bug.
+  if (!('peso0' in (PRESETS[name] || {}))) P.peso0 = 1;
+  if (!('peso1' in (PRESETS[name] || {}))) P.peso1 = 1;
+  if (!('peso2' in (PRESETS[name] || {}))) P.peso2 = 1;
+  sim.markDirty();
+  updateSun();
+  syncUniforms();
+  camera.fov = P.fov; camera.updateProjectionMatrix();
+  refresh();
+}
+function refresh(){ gui.controllersRecursive().forEach(c => c.updateDisplay()); }
+
+gui.add(actions, 'preajuste', Object.keys(PRESETS)).name('preajuste').onChange(applyPreset);
+gui.add(actions, 'nuevaSemilla').name('nueva semilla');
+gui.add(actions, 'reiniciarCamara').name('reiniciar cámara');
+
+addEventListener('keydown', e => {
+  if (e.key === 'h' || e.key === 'H') gui.show(gui._hidden);
+});
+
+/* ------------------------------- Bucle ---------------------------------- */
+const clock = new THREE.Clock();
+let fpsAcc = 0, fpsCount = 0, lastTime = performance.now();
+const elFps = document.getElementById('hFps');
+const elHs = document.getElementById('hHs');
+
+function frame(){
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.08);
+
+  syncUniforms();
+  if (hsDirty){ estimateHs(); hsDirty = false; }
+  const regeneroEspectro = sim.cascades.some(cc => cc.dirty);
+  sim.update(P.pausa ? 0 : dt * P.escalaTiempo);
+
+  const c = sim.cascades;
+  waterUniforms.uDisp0.value = c[0].disp.texture;
+  waterUniforms.uNorm0.value = c[0].norm[c[0].ping].texture;
+  waterUniforms.uMom0.value = c[0].mom.texture;
+  waterUniforms.uDisp1.value = (c[1] || c[0]).disp.texture;
+  waterUniforms.uNorm1.value = (c[1] || c[0]).norm[(c[1] || c[0]).ping].texture;
+  waterUniforms.uMom1.value = (c[1] || c[0]).mom.texture;
+  waterUniforms.uDisp2.value = (c[2] || c[0]).disp.texture;
+  waterUniforms.uNorm2.value = (c[2] || c[0]).norm[(c[2] || c[0]).ping].texture;
+  waterUniforms.uMom2.value = (c[2] || c[0]).mom.texture;
+
+  // Rocío: muestrea la cascada intermedia (detalle donde rompe la ola) o la
+  // primera si solo hay una. El tiempo propio respeta la pausa y la escala.
+  const cs = c[1] || c[0];
+  rocioUniforms.uDisp.value = cs.disp.texture;
+  rocioUniforms.uNorm.value = cs.norm[cs.ping].texture;
+  rocioUniforms.uParche.value = cs.L;
+  rocioT += P.pausa ? 0 : dt * P.escalaTiempo;
+  rocioUniforms.uTiempo.value = rocioT;
+  _frente.subVectors(controls.target, camera.position); _frente.y = 0;
+  if (_frente.lengthSq() > 1e-4) _frente.normalize(); else _frente.set(0, 0, -1);
+  rocioUniforms.uFrente.value.copy(_frente);
+  rocio.visible = P.rocio > 0.001;
+
+  // Flotadores y estela (§4.6). Si el espectro se regeneró, la caché de modos
+  // de CPU queda invalidada (las fases cambiarían bajo sus pies).
+  if (regeneroEspectro) cpuMar.modos = null;
+  const dtEsc = P.pausa ? 0 : dt * P.escalaTiempo;
+  boya.visible = barco.visible = P.flotadores;
+  if (P.flotadores){ actualizaBarco(dtEsc); actualizaBoya(dtEsc); }
+  waterUniforms.uEstelaA.value.set(estadoBarco.x, estadoBarco.z, estadoBarco.dx, estadoBarco.dz);
+  waterUniforms.uEstelaB.value.set(estadoBarco.vel, P.flotadores ? P.intensidadEstela : 0);
+  solFlot.position.set(estadoBarco.x + sunDir.x * 80, Math.max(sunDir.y, 0.05) * 80,
+                       estadoBarco.z + sunDir.z * 80);
+  solFlot.target.position.set(estadoBarco.x, 0, estadoBarco.z);
+  solFlot.target.updateMatrixWorld();
+
+  controls.update();
+  // La malla proyectada la coloca el vertex shader a partir de la cámara: no sigue
+  // a ningún objeto, solo necesita la inversa de proyección·vista.
+  camera.updateMatrixWorld();
+  waterUniforms.uInvVP.value
+    .multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).invert();
+  skyMesh.position.copy(camera.position);
+
+  // Las nubes derivan con el viento; el cielo solo se hornea si algo cambió.
+  cloudT += (P.pausa ? 0 : dt) * P.nubesVelocidad;
+  const cr = P.direccionViento * PI / 180;
+  skyPhys.uCloudDrift.value.set(Math.cos(cr) * cloudT * 0.006, Math.sin(cr) * cloudT * 0.006);
+
+  // El grano de espuma deriva con el viento, igual que el campo advectado.
+  espumaT += (P.pausa ? 0 : dt * P.escalaTiempo) * P.derivaEspuma;
+  waterUniforms.uDerivaEspuma.value.set(Math.cos(cr) * espumaT, Math.sin(cr) * espumaT);
+
+  const sig = [P.turbidez, P.rayleigh, P.mie, P.mieG, P.elevacionSol, P.azimutSol,
+               P.nubesCobertura, P.nubesDensidad, P.nubesAltura, P.nubesEscala,
+               P.nubesCirros].join(',');
+  // Las nubes derivan muy despacio: rehornear a 12 Hz es indistinguible de
+  // hacerlo cada frame y ahorra la mayor parte del coste.
+  const nubesVivas = P.nubesVelocidad > 0 && !P.pausa &&
+                     (P.nubesCobertura > 0.001 || P.nubesCirros > 0.001);
+  bakeTimer += dt;
+  // La sombra se rehornea con el cielo, y además si la cámara se ha ido de la
+  // ventana: el mapa está anclado al punto donde se horneó.
+  const lejosDelCentro =
+    Math.hypot(camera.position.x - waterUniforms.uSombra.value.x,
+               camera.position.z - waterUniforms.uSombra.value.y) > SOMBRA_RADIO * 0.25;
+  if (sig !== skySig || lejosDelCentro || (nubesVivas && bakeTimer > 1 / 12)){
+    skySig = sig; bakeTimer = 0;
+    blit(skyBakeMat, skyRT);
+    sombraUniforms.uSombraCentro.value.set(camera.position.x, camera.position.z);
+    blit(sombraMat, sombraRT);
+    waterUniforms.uSombra.value.set(camera.position.x, camera.position.z, SOMBRA_RADIO);
+  }
+
+  composer.render();
+
+  // dt va limitado a 0.08 para que la simulación no explote tras un parón, pero
+  // medir fps con él haría que nunca bajara de 12.5. Se cronometra aparte.
+  const real = clock.oldTime - lastTime; lastTime = clock.oldTime;
+  fpsAcc += real / 1000; fpsCount++;
+  // El refresco va por tiempo real, no por dt limitado: si no, a tasas bajas el
+  // Hs mostrado corresponde a una configuración anterior y confunde al depurar.
+  if (fpsAcc > 0.5){
+    elFps.textContent = Math.round(fpsCount / fpsAcc) + ' fps';
+    elHs.textContent = 'Hs ≈ ' + hsValue.toFixed(2) + ' m';
+    fpsAcc = 0; fpsCount = 0;
+  }
+}
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  const b = renderer.getDrawingBufferSize(new THREE.Vector2());
+  composer.setSize(b.x, b.y);
+  rocioUniforms.uPix.value = b.y / (2 * Math.tan(camera.fov * PI / 360));
+});
+
+document.getElementById('boot').remove();
+document.getElementById('hud').hidden = false;
+frame();
+</script>
+</body>
+</html>

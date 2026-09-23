@@ -202,6 +202,7 @@ const P = {
   nubesEscala: 1.0,
   nubesVelocidad: 1.0,
   nubesCirros: 0.30,
+  nubesMedias: 0.25,   // altocúmulos
   sombraNubes: 1.0,
   resolucionCielo: 2048,
 
@@ -579,6 +580,9 @@ uniform float uMieG;
 // El cielo en el cenit, que las nubes usan como luz ambiente. Es el mismo para todo
 // el mapa: se calcula una vez en JS (cenitJS) en vez de integrarlo por téxel.
 uniform vec3  uCieloCenit;
+uniform vec2  uCieloOrigen;   // xz del mundo desde el que se horneó el mapa (la cámara)
+uniform vec2  uVientoNubes;   // hacia dónde sopla el viento (unitario)
+uniform float uNubesMedias;   // cantidad de altocúmulos (0 = ninguno)
 uniform vec3  uSunDir;
 
 const vec3  SKY_UP = vec3(0.0, 1.0, 0.0);
@@ -794,6 +798,11 @@ float celdaNube(vec2 id, out vec2 cen, out float s, out float alto, out float gi
   // Desarrollo vertical: humilis (más ancho que alto) a congestus (torre).
   float des = smoothstep(0.55, 1.0, h5) * (0.5 + 0.5 * uCloudCover);
   alto = s * mix(0.5, 1.7, des);
+  // Con mucha cobertura los cúmulos se aplastan y se unen en estratocúmulos: capas
+  // de bultos anchas y bajas en vez de torres sueltas.
+  float estrato = smoothstep(0.32, 0.6, uCloudCover);
+  alto *= mix(1.0, 0.55, estrato);
+  s *= mix(1.0, 1.15, estrato);
   giro = h1 * 37.0;
   return 1.0;
 }
@@ -804,7 +813,10 @@ float cumulo(vec3 p, out float alto){
   float cel = CELDA_NUBE * max(uCloudScale, 0.05);
   vec2 id = floor(p.xz / cel), cen; float s, giro;
   if (celdaNube(id, cen, s, alto, giro) < 0.5) return 0.0;
-  vec2 r = p.xz - cen;
+  // Cizalladura: el viento sopla más fuerte arriba y la cima se adelanta a sotavento
+  // (un 30 % de la altura). Es lo que inclina los cúmulos reales; derechos parecían
+  // de algodón pegado.
+  vec2 r = p.xz - cen - uVientoNubes * (p.y * 0.3);
   if (dot(r, r) > 1.69 * s * s || p.y > alto * 1.05) return 0.0;
   // Deformación suave del espacio (±12 % del tamaño): rompe la esfericidad de las
   // burbujas sin dejar de ser un racimo.
@@ -861,7 +873,7 @@ vec4 skyFull(vec3 dir){
     // deformación del dominio y agrupadas en mechones (una máscara lenta deja cielo
     // limpio entre ellos). Antes eran rayas rectas paralelas al eje z de todo el cielo,
     // que por la perspectiva se veían como abanicos saliendo de un punto.
-    vec2 q = dir.xz * tc * (sc * 0.35) + uCloudDrift * 1.9;
+    vec2 q = (dir.xz * tc + uCieloOrigen) * (sc * 0.35) + uCloudDrift * 1.9;
     vec2 wd = normalize(uCloudDrift + vec2(0.7, 0.3));
     vec2 r = vec2(dot(q, wd), dot(q, vec2(-wd.y, wd.x)));
     r += (vec2(fbm3(r * 0.35 + 5.0), fbm3(r * 0.35 + 9.3)) - 0.5) * 2.2;
@@ -872,7 +884,29 @@ vec4 skyFull(vec3 dir){
     vec3 luzC = luzSol(sun, uCloudHeight * 2.6);
     fondo = mix(base, luzC * 0.3 + uCieloCenit * 0.45, ai * 0.75);
   }
-  if (uCloudCover <= 0.001) return vec4(fondo, 1.0 - ai * 0.5);
+  // Altocúmulos: capa fina a ~2.3 veces la altura de los cúmulos (4-5 km), hecha de
+  // bolitas en rejilla irregular (el mismo Worley en un corte horizontal) agrupadas en
+  // bancos. Son los "cielos aborregados" de las tardes: con el sol bajo se encienden
+  // de naranja por debajo antes que el resto del cielo. Delgados: nunca tapan del todo.
+  float aa = 0.0;
+  if (uNubesMedias > 0.001 && mu > 0.0){
+    float hA = uCloudHeight * 2.3;
+    float tA = aEsfera(mu, hA);
+    vec2 xa = dir.xz * tA + uCieloOrigen + uCloudDrift * (max(uCloudScale, 0.05) / 0.0007) * 1.4;
+    float sc = 0.0007 / max(uCloudScale, 0.05);
+    float banco = smoothstep(0.45, 0.72, fbm3(xa * sc * 0.5 + vec2(3.3, 8.1)));
+    // Bolas de ~250-500 m (la octava de 8 celdas sobre 3.6 km) y detalle fino encima.
+    vec2 wa = texture(uWorley, vec3(xa / 3600.0, 0.37)).rg;
+    float bolas = wa.r * 0.8 + wa.g * 0.2;
+    float lejosA = 1.0 - smoothstep(25000.0, 70000.0, tA);
+    aa = smoothstep(0.42, 0.8, bolas * (0.6 + 0.55 * banco)) * banco * uNubesMedias * lejosA;
+    aa = mix(aa, uNubesMedias * 0.15, smoothstep(0.08, 0.0, mu));
+    vec3 luzA = luzSol(sun, hA);
+    float cA = dot(dir, sun);
+    vec3 colA = luzA * (0.22 + 0.5 * pow(max(cA, 0.0), 6.0)) + uCieloCenit * 0.55;
+    fondo = mix(fondo, colA, aa * 0.85);
+  }
+  if (uCloudCover <= 0.001) return vec4(fondo, (1.0 - ai * 0.5) * (1.0 - aa * 0.6));
 
   float h0 = uCloudHeight, grosor = 2.0 * max(uCloudThick, 50.0);
   float t0 = aEsfera(mu, h0), t1 = aEsfera(mu, h0 + grosor);
@@ -901,7 +935,10 @@ vec4 skyFull(vec3 dir){
     float h = sqrt(R_TIERRA * R_TIERRA + t * t + 2.0 * R_TIERRA * t * mu) - R_TIERRA;
     float hn = (h - h0) / grosor;
     if (hn < 0.0 || hn > 1.0) continue;
-    vec2 xz = dir.xz * t;
+    // En coordenadas del mundo: el mapa se hornea desde uCieloOrigen (la cámara al
+    // hornear), así que al alejarse la cámara las nubes quedan donde estaban y hay
+    // paralaje. Antes xz era relativo a la cámara y el cielo viajaba con ella.
+    vec2 xz = dir.xz * t + uCieloOrigen;
     // Lejos la capa se aclara: la franja de decenas de km que se ve de canto junto al
     // horizonte se sumaba en un muro blanco continuo (y el mar lo reflejaba como un
     // lago). En el mar real, a 30-60 km las nubes se deshacen en la bruma y el
@@ -983,7 +1020,9 @@ vec4 skyFull(vec3 dir){
     vec3 ambG = mix(amb, vec3(dot(amb, vec3(0.299, 0.587, 0.114))), 0.5 * (1.0 - dif));
     vec3 Ls = sol * ((fase * Tsol + 0.35 * fase2 * Tsol2) * polvo)
             + solDif * (0.30 * dif * mix(0.35, 1.0, Tsol))
-            + ambG * (0.3 + 0.7 * hRel) * dif;
+            + ambG * (0.3 + 0.7 * hRel) * dif
+            // La base recibe también la luz que devuelve el mar: azulada y débil.
+            + amb * vec3(0.55, 0.75, 0.95) * (0.18 * (1.0 - hRel));
     float a = 1.0 - exp(-sig * dt);
     L += T * a * Ls;
     T *= 1.0 - a;
@@ -1000,7 +1039,7 @@ vec4 skyFull(vec3 dir){
   vec3 lejano = mix(fondo, baseMedia, cubre * cubre);
   vec3 col = fondo * T + L;
   col = mix(col, lejano, bruma * 0.85);
-  float Ttot = mix(T, 1.0 - cubre * cubre, bruma * 0.85) * (1.0 - ai * 0.5);
+  float Ttot = mix(T, 1.0 - cubre * cubre, bruma * 0.85) * (1.0 - ai * 0.5) * (1.0 - aa * 0.6);
   return vec4(col, Ttot);
 }
 `;
@@ -2972,9 +3011,8 @@ void main(){
    proyecta la sombra es literalmente el mismo que se ve arriba — no hay dos ruidos
    que puedan divergir.
 
-   Anclaje: skyFull() parametriza la capa en coordenadas relativas a la cámara
-   (dir.xz·t), así que aquí se usa el mismo origen, guardado en uSombraCentro al
-   hornear. */
+   Anclaje: skyFull() y esta sombra trabajan en coordenadas del mundo; uSombraCentro
+   solo sitúa la ventana del mapa. */
 const SOMBRA_FRAG = COMMON + SKY_GLSL + /* glsl */`
 varying vec2 vUv;
 uniform vec2 uSombraCentro;
@@ -2985,7 +3023,7 @@ void main(){
   // Punto del plano de nubes que atraviesa el rayo de sol que llega aquí.
   vec2 rel = (vUv - 0.5) * (2.0 * uSombraRadio);
   float grosor = max(uCloudThick, 50.0);
-  vec2 cruce = rel + sun.xz * ((uCloudHeight + 0.5 * grosor) / max(sun.y, 0.05));
+  vec2 cruce = uSombraCentro + rel + sun.xz * ((uCloudHeight + 0.5 * grosor) / max(sun.y, 0.05));
   float sc = 0.0007 / max(uCloudScale, 0.05);
 
   // Espesor óptico de la columna que cruza el rayo de sol: la misma cobertura y la
@@ -3463,6 +3501,9 @@ const skyPhys = {
   uNoche:       uNocheRef,
   uWorley:      { value: texturaWorley() },
   uCieloCenit:  { value: new THREE.Vector3() },   // skyRadiance(SKY_UP), de cenitJS
+  uCieloOrigen: { value: new THREE.Vector2() },
+  uVientoNubes: { value: new THREE.Vector2(1, 0) },
+  uNubesMedias: { value: 0 },
   uSunDir:      uSunRef,
   uCloudCover:  { value: P.nubesCobertura },
   uCloudDensity:{ value: P.nubesDensidad },
@@ -5349,6 +5390,8 @@ function syncUniforms(){
   skyPhys.uMie.value = P.mie;
   skyPhys.uMieG.value = P.mieG;
   skyPhys.uCloudCover.value = P.nubesCobertura;
+  skyPhys.uNubesMedias.value = P.nubesMedias;
+  skyPhys.uVientoNubes.value.set(Math.cos(P.direccionViento * PI / 180), Math.sin(P.direccionViento * PI / 180));
   skyPhys.uCloudDensity.value = P.nubesDensidad;
   skyPhys.uCloudHeight.value = P.nubesAltura;
   skyPhys.uCloudScale.value = P.nubesEscala;
@@ -5432,6 +5475,7 @@ gClouds.add(P, 'nubesEscala', 0.2, 4, 0.05).name('escala');
 gClouds.add(P, 'nubesAltura', 400, 6000, 50).name('altura (m)');
 gClouds.add(P, 'nubesEspesor', 100, 4000, 50).name('espesor (m)');
 gClouds.add(P, 'nubesCirros', 0, 1, 0.01).name('cirros');
+gClouds.add(P, 'nubesMedias', 0, 1, 0.01).name('altocúmulos');
 gClouds.add(P, 'sombraNubes', 0, 1, 0.01).name('sombra sobre el mar');
 gClouds.add(P, 'nubesVelocidad', 0, 6, 0.05).name('deriva');
 gClouds.add(P, 'resolucionCielo', [512, 1024, 2048]).name('resolución del cielo')
@@ -5512,7 +5556,7 @@ const PRESETS = {
                          elevacionSol:26, turbidez:3, rugosidad:0.045, exposicion:0.6, colorProfundo:'#062a38',
                          tipoAgua:'I (oceánica)', profundidadOptica:10,
                          swellAltura:0.5, swellPeriodo:15, swellDispersion:60,
-                         nubesCobertura:0.22, nubesDensidad:0.8, nubesCirros:0.45, nubesEscala:1.4,
+                         nubesCobertura:0.22, nubesDensidad:0.8, nubesCirros:0.45, nubesMedias:0.0, nubesEscala:1.4,
                          bloom:0.50, bloomUmbral:5.4, discoSolar:22 },
   'Brisa de tarde':    { nubesAltura:1900, nubesVelocidad:1.0, nubesEspesor:1100, rachas:0.7, velocidadViento:12, alineacion:4, escalaAltura:1.0, choppiness:1.3, corteEspuma:1.0, espumaDetalle:0.30,
                          elevacionSol:11, turbidez:4, rugosidad:0.075, exposicion:0.62, colorProfundo:'#04202c',
@@ -5524,7 +5568,7 @@ const PRESETS = {
                          elevacionSol:34, turbidez:6, rugosidad:0.10, exposicion:0.5, colorProfundo:'#0a2733',
                          tipoAgua:'II', profundidadOptica:7,
                          swellAltura:2.2, swellPeriodo:12, swellDispersion:24,
-                         nubesCobertura:0.44, nubesDensidad:1.1, nubesCirros:0.20, nubesEscala:0.9,
+                         nubesCobertura:0.44, nubesDensidad:1.1, nubesCirros:0.20, nubesMedias:0.35, nubesEscala:0.9,
                          bloom:0.50, bloomUmbral:5.6, discoSolar:20 },
   'Temporal':          { lluvia:0.55, nubesEspesor:2600, rachas:0.3, velocidadViento:26, alineacion:2.2, escalaAltura:1.05, choppiness:1.75, corteEspuma:1.0,
                          ganancia:1.7, disipacion:0.22, espumaDetalle:0.45, elevacionSol:7, turbidez:12,
@@ -5534,27 +5578,27 @@ const PRESETS = {
                           rocio: 0.6,
                           tipoAgua:'5C', profundidadOptica:3,
                          swellAltura:4.5, swellPeriodo:15, swellDispersion:14,
-                         nubesCobertura:0.80, nubesDensidad:1.5, nubesCirros:0.0, nubesEscala:1.1,
+                         nubesCobertura:0.80, nubesDensidad:1.5, nubesCirros:0.0, nubesMedias:0.0, nubesEscala:1.1,
                          nubesAltura:1500, nubesVelocidad:3.0, bloom:0.40, bloomUmbral:6.0, discoSolar:8 },
   'Atardecer':         { nubesVelocidad:1.0, nubesEspesor:900, rachas:0.8, velocidadViento:10, alineacion:5, escalaAltura:1.0, choppiness:1.2, corteEspuma:1.0, espumaDetalle:0.22,
                          elevacionSol:1.2, azimutSol:250, turbidez:8, rayleigh:2.0, mie:0.012,
                          exposicion:0.65, rugosidad:0.06, colorProfundo:'#08161f', colorSol:'#ffcf9a',
                          tipoAgua:'II', profundidadOptica:8,
                          swellAltura:1.6, swellPeriodo:14, swellDispersion:40,
-                         nubesCobertura:0.38, nubesDensidad:1.0, nubesCirros:0.6, nubesEscala:1.6,
+                         nubesCobertura:0.38, nubesDensidad:1.0, nubesCirros:0.6, nubesMedias:0.7, nubesEscala:1.6,
                          nubesAltura:2600, bloom:0.80, bloomUmbral:5.0, discoSolar:34 },
   'Noche de luna':     { noche:1, nubesVelocidad:1.0, nubesEspesor:800, rachas:0.6, velocidadViento:9, alineacion:4, escalaAltura:0.9, choppiness:1.1, corteEspuma:1.0, espumaDetalle:0.2,
                          elevacionSol:24, azimutSol:200, turbidez:2.2, exposicion:1.1, colorProfundo:'#02060c', colorDispersion:'#0c2c3c', colorSol:'#dfe8ff',
                          tipoAgua:'IA', profundidadOptica:9, rugosidad:0.06,
                          swellAltura:1.0, swellPeriodo:13, swellDispersion:40,
-                         nubesCobertura:0.24, nubesDensidad:0.9, nubesCirros:0.1, nubesEscala:1.2,
+                         nubesCobertura:0.24, nubesDensidad:0.9, nubesCirros:0.1, nubesMedias:0.2, nubesEscala:1.2,
                          nubesAltura:1900, bloom:0.35, bloomUmbral:6.0, discoSolar:24 },
   'Caribe':            { nubesVelocidad:1.0, nubesEspesor:650, rachas:0.7, velocidadViento:8, alineacion:5, escalaAltura:0.7, choppiness:0.95, corteEspuma:1.0,
                          espumaDetalle:0.15, profundidad:14, elevacionSol:58, turbidez:2.4, exposicion:0.55,
                          colorProfundo:'#0a5f72', colorDispersion:'#25c4a8', rugosidad:0.05,
                          tipoAgua:'IB', profundidadOptica:12,
                          swellAltura:0.6, swellPeriodo:11, swellDispersion:50,
-                         nubesCobertura:0.34, nubesDensidad:1.2, nubesCirros:0.15, nubesEscala:0.7,
+                         nubesCobertura:0.34, nubesDensidad:1.2, nubesCirros:0.15, nubesMedias:0.0, nubesEscala:0.7,
                          nubesAltura:1200, bloom:0.55, bloomUmbral:5.4, discoSolar:26 },
 };
 
@@ -5779,7 +5823,7 @@ function frame(){
   solFlot.intensity = reflSol.intensity = 1.6 * fN * Math.min(lT / 0.93, 1.1);
   const sig = [P.turbidez, P.rayleigh, P.mie, P.mieG, P.elevacionSol, P.azimutSol,
                P.nubesCobertura, P.nubesDensidad, P.nubesAltura, P.nubesEscala,
-               P.nubesCirros, P.nubesEspesor, P.noche].join(',');
+               P.nubesCirros, P.nubesEspesor, P.noche, P.nubesMedias, P.direccionViento].join(',');
   // Las nubes derivan muy despacio. El horneado volumétrico es caro, así que mientras
   // solo derivan se rehornea una banda de filas por fotograma (el mapa entero cada
   // BANDAS_CIELO fotogramas); si cambia un parámetro se hornea entero de golpe.
@@ -5791,6 +5835,13 @@ function frame(){
   const lejosDelCentro =
     Math.hypot(camera.position.x - waterUniforms.uSombra.value.x,
                camera.position.z - waterUniforms.uSombra.value.y) > SOMBRA_RADIO * 0.25;
+  // Paralaje: el cielo está horneado desde la posición de la cámara. Si se aleja más de
+  // 300 m (a 2 km de altura de nubes, ~8°), se vuelve a hornear desde la nueva.
+  const org = skyPhys.uCieloOrigen.value;
+  if (Math.hypot(camera.position.x - org.x, camera.position.z - org.y) > 300){
+    org.set(camera.position.x, camera.position.z);
+    skySig = '';
+  }
   const cambioCielo = sig !== skySig;
   const bu = skyBakeMat.uniforms;
   if (cambioCielo){

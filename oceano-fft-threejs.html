@@ -210,7 +210,7 @@ const P = {
   tipoCielo: 'Personalizado',
   region: 'Templada',
   sombraNubes: 1.0,
-  resolucionCielo: 2048,
+  resolucionCielo: 1024,
 
   // Bloom
   bloom: 0.55,
@@ -256,7 +256,7 @@ const P = {
 
   // Rendimiento
   resolucionDinamica: true,
-  fpsObjetivo: 50,
+  fpsObjetivo: 30,
 };
 
 /* --------------------------------------------------------------- Escena */
@@ -4950,6 +4950,7 @@ const muestreo = {
   pbo: null, fence: null, datos: new Float32Array(64),
   hCpu: [0, 0]   // altura de la CPU en los centros de barco y boya al pedir la lectura
 };
+let cuentaMuestreo = 0;
 function muestreaOlasLocales(){
   const glc = renderer.getContext();
   // 1. Recoger la lectura anterior si la GPU ya la terminó.
@@ -5847,7 +5848,9 @@ const PRESETS = {
    solo fija el techo: si los fps caen, se sigue bajando la escala de píxeles. */
 const CALIDADES = {
   'Baja':  { resolucion: 128, cascadas: 2, resolucionCielo: 1024,  resolucionDinamica: true,  fpsObjetivo: 30, rayosLuz: 0 },
-  'Media': { resolucion: 256, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: true,  fpsObjetivo: 50, rayosLuz: 1 },
+  // Media apunta a 30 fps (antes 50): con 50 la resolución dinámica bajaba hasta el 50 %
+  // en equipos modestos y la imagen salía borrosa; con 30 se queda en el 72-85 %.
+  'Media': { resolucion: 256, cascadas: 3, resolucionCielo: 1024, resolucionDinamica: true,  fpsObjetivo: 30, rayosLuz: 1 },
   'Alta':  { resolucion: 256, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: false, fpsObjetivo: 50, rayosLuz: 1 },
   'Ultra': { resolucion: 512, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: false, fpsObjetivo: 50, rayosLuz: 1 },
 };
@@ -5958,7 +5961,9 @@ function frame(){
   if (regeneroEspectro) cpuMar.modos = null;
   const dtEsc = P.pausa ? 0 : dt * P.escalaTiempo;
   boya.visible = barco.visible = P.flotadores;
-  muestreaOlasLocales();
+  // La lectura de las olas bajo los objetos (y su espera a la GPU) cada dos fotogramas:
+  // los flotadores la suavizan igual y a 30 fps sigue llegando a 15 Hz.
+  if ((++cuentaMuestreo & 1) === 0) muestreaOlasLocales();
   if (P.flotadores){ actualizaBarco(dtEsc); actualizaBoya(dtEsc); }
   actualizaGotas(dtEsc);
   gotasMesh.visible = P.flotadores;

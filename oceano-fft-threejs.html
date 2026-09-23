@@ -1658,8 +1658,11 @@ float espumaContacto(vec3 p){
     // Agua que el casco empuja: anillo fino siempre, más ancho y blanco en la proa
     // con velocidad (ola de proa) y donde el casco golpea la ola (agitación).
     float proa = smoothstep(0.55, 1.0, t) * clamp(uObjetos.w / 7.0, 0.0, 1.5);
-    float ancho = 0.25 + 0.5 * proa + 0.3 * uObjetos.y;
-    e = exp(-d / ancho) * (0.35 + 1.1 * proa + 0.8 * uObjetos.y) * popa;
+    // La agitación satura: con mar gruesa (agitación > 1) el anillo era una losa blanca
+    // sólida alrededor del casco. Se limita y va por el camino del encaje, no del núcleo.
+    float ag = min(uObjetos.y, 0.6);
+    float ancho = 0.25 + 0.5 * proa + 0.25 * ag;
+    e = exp(-d / ancho) * (0.35 + 1.0 * proa + 0.6 * ag) * popa;
   }
   vec2 rb = p.xz - uBoya.xz;
   float db = max(length(rb) - uBoya.w * 0.95, 0.0);
@@ -3235,7 +3238,11 @@ function pasoSimLocal(dt){
   // de 0.45 m a 7 m/s la estela salía de casi un metro; planeando son ~0.2 m de calado
   // y la ola a 20 m del casco queda en el orden de las medidas en lanchas de ese porte.
   const Fr = P.velBarco / Math.sqrt(9.81 * 5.5);
-  simComun.uCaladoBarco.value = 0.45 / (1 + Math.pow(Fr / 0.7, 2));
+  // Golpe del casco: cuando el agua sube más deprisa que el barco (o el barco cae sobre
+  // ella) el casco va más hundido que en equilibrio, y ese cambio de calado genera onda.
+  const hundBarco = barco.userData.hPrev !== undefined
+    ? Math.max(-0.15, Math.min(0.35, barco.userData.hPrev - barco.position.y)) : 0;
+  simComun.uCaladoBarco.value = Math.max(0.45 / (1 + Math.pow(Fr / 0.7, 2)) + hundBarco * 0.8, 0.02);
   simEspuma.uniforms.uVelBarco.value = P.velBarco;
   const rv = P.direccionViento * PI / 180, der = P.derivaEspuma * SIM_DT;
   simEspuma.uniforms.uDeriva.value.set(Math.cos(rv) * der, Math.sin(rv) * der);
@@ -3357,11 +3364,14 @@ const CENTRO_BARCO = { x: 0, z: -5 }, RADIO_BARCO = 40;
 // Apoya un flotador sobre el mar: arfada al centro y cabeceo/balanceo por
 // diferencias proa-popa y babor-estribor, todo suavizado para no vibrar.
 function posaFlotador(obj, x, z, hx, hz, d, dt){
-  const hC = muestreaAltura(x, z, true);
-  const hF = muestreaAltura(x + hx * d, z + hz * d, true);
-  const hA = muestreaAltura(x - hx * d, z - hz * d, true);
-  const hB = muestreaAltura(x - hz * d, z + hx * d, true);
-  const hE = muestreaAltura(x + hz * d, z - hx * d, true);
+  // Olas locales (simulación de interacción) leídas de la GPU con un fotograma de
+  // retraso, en puntos fuera del objeto: centro, proa, popa, babor, estribor.
+  const hl = (P.interaccion && obj.userData.hLocal) || [0, 0, 0, 0, 0];
+  const hC = muestreaAltura(x, z, true) + hl[0];
+  const hF = muestreaAltura(x + hx * d, z + hz * d, true) + hl[1];
+  const hA = muestreaAltura(x - hx * d, z - hz * d, true) + hl[2];
+  const hB = muestreaAltura(x - hz * d, z + hx * d, true) + hl[3];
+  const hE = muestreaAltura(x + hz * d, z - hx * d, true) + hl[4];
   const k = dt > 0 ? Math.min(1, dt * 2.5) : 1;
   // Agitación del agua contra el casco: cuánto se separa la superficie del flotador
   // (que va con retraso) y lo rápido que sube o baja el agua. Alimenta la espuma de
@@ -3393,12 +3403,18 @@ function actualizaBarco(dt){
 function actualizaBoya(dt){
   const y0 = boya.position.y;
   posaFlotador(boya, boyaEstado.x, boyaEstado.z, 0, 1, 1.2, dt);   // inclinación y agitación
-  const hC = muestreaAltura(boyaEstado.x, boyaEstado.z, true);
+  const hl = (P.interaccion && boya.userData.hLocal) || [0];
+  const hC = muestreaAltura(boyaEstado.x, boyaEstado.z, true) + hl[0];
   boya.userData.hAgua = hC;
   if (dt <= 0){ boya.position.y = y0; return; }
   // Flotabilidad: equilibrio con el origen de la boya en la superficie; fuera del
   // agua, caída libre. Amortiguación solo sumergida. Semi-implícito, estable a dt 0.08.
   const hunde = hC - y0;
+  // Entrada rápida en el agua: corona de salpicadura proporcional a la velocidad.
+  const tocaba = boya.userData.tocaAgua;
+  boya.userData.tocaAgua = hunde > -0.35;
+  if (!tocaba && boya.userData.tocaAgua && boyaEstado.vy < -1.5)
+    salpica(boyaEstado.x, hC, boyaEstado.z, -boyaEstado.vy, 0.6);
   const a = 9.81 * Math.min(Math.max(hunde / 0.4, -1), 3) - (hunde > -0.3 ? 3.5 * boyaEstado.vy : 0);
   boyaEstado.vy += a * dt;
   boya.position.y = y0 + boyaEstado.vy * dt;
@@ -3440,6 +3456,175 @@ rocio.frustumCulled = false;
 rocio.renderOrder = 2;
 scene.add(rocio);
 let rocioT = 0;
+
+/* ------------- Acoplamiento: olas locales bajo el barco y la boya -------------
+   Pasada de 16×1 píxeles que lee la altura de la simulación local en los puntos de
+   flotación; la lectura a CPU es asíncrona (PBO + fenceSync) y llega al fotograma
+   siguiente, así no se detiene la GPU. Los puntos van fuera de cada objeto para que
+   responda a las olas que le llegan y no a su propio hundimiento (eso ya lo representa
+   la presión en la simulación, y sumarlo otra vez lo haría hundirse sin fin). */
+const MUESTREO_FRAG = /* glsl */`
+uniform sampler2D uSimQ, uSimQPrev;
+uniform float uSimMezcla;
+uniform vec4 uSimZona;
+uniform vec2 uPuntos[16];
+void main(){
+  int i = int(floor(gl_FragCoord.x));
+  vec2 xz = uPuntos[i];
+  vec2 uvs = (xz - uSimZona.xy) / uSimZona.z;
+  vec2 e = min(uvs, 1.0 - uvs);
+  float enZona = uSimZona.w > 0.5 ? smoothstep(0.02, 0.12, min(e.x, e.y)) : 0.0;
+  float h = enZona > 0.0 ? mix(texture2D(uSimQPrev, uvs).r, texture2D(uSimQ, uvs).r, uSimMezcla) * enZona : 0.0;
+  gl_FragColor = vec4(h, 0.0, 0.0, 1.0);
+}
+`;
+const muestreo = {
+  rt: new THREE.WebGLRenderTarget(16, 1, { type: THREE.FloatType, format: THREE.RGBAFormat,
+        minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false }),
+  mat: new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: MUESTREO_FRAG,
+        uniforms: { uSimQ: waterUniforms.uSimQ, uSimQPrev: waterUniforms.uSimQPrev,
+                    uSimMezcla: waterUniforms.uSimMezcla, uSimZona: waterUniforms.uSimZona,
+                    uPuntos: { value: Array.from({ length: 16 }, () => new THREE.Vector2()) } } }),
+  pbo: null, fence: null, datos: new Float32Array(64)
+};
+function muestreaOlasLocales(){
+  const glc = renderer.getContext();
+  // 1. Recoger la lectura anterior si la GPU ya la terminó.
+  if (muestreo.fence){
+    const st = glc.clientWaitSync(muestreo.fence, 0, 0);
+    if (st === glc.TIMEOUT_EXPIRED) return;
+    glc.deleteSync(muestreo.fence); muestreo.fence = null;
+    glc.bindBuffer(glc.PIXEL_PACK_BUFFER, muestreo.pbo);
+    glc.getBufferSubData(glc.PIXEL_PACK_BUFFER, 0, muestreo.datos);
+    glc.bindBuffer(glc.PIXEL_PACK_BUFFER, null);
+    const v = k => muestreo.datos[k * 4];
+    barco.userData.hLocal = [(v(3) + v(4)) * 0.5, v(1), v(2), v(3), v(4)];
+    boya.userData.hLocal = [(v(6) + v(7) + v(8) + v(9)) * 0.25, v(6), v(7), v(8), v(9)];
+  }
+  if (!P.interaccion || waterUniforms.uSimZona.value.w < 0.5 || !waterUniforms.uSimQ.value) return;
+  // 2. Puntos de este fotograma. Barco: proa y popa fuera del casco, costados a 1.8 m.
+  const pt = muestreo.mat.uniforms.uPuntos.value, bx = estadoBarco.x, bz = estadoBarco.z;
+  const hx = estadoBarco.dx, hz = estadoBarco.dz;
+  pt[0].set(bx, bz);
+  pt[1].set(bx + hx * 4.5, bz + hz * 4.5); pt[2].set(bx - hx * 3.8, bz - hz * 3.8);
+  pt[3].set(bx - hz * 1.8, bz + hx * 1.8); pt[4].set(bx + hz * 1.8, bz - hx * 1.8);
+  // Boya: anillo a 1.2 m (su radio es 0.6).
+  const ox = boyaEstado.x, oz = boyaEstado.z;
+  pt[5].set(ox, oz);
+  pt[6].set(ox, oz + 1.2); pt[7].set(ox, oz - 1.2); pt[8].set(ox - 1.2, oz); pt[9].set(ox + 1.2, oz);
+  blit(muestreo.mat, muestreo.rt);
+  if (!muestreo.pbo){
+    muestreo.pbo = glc.createBuffer();
+    glc.bindBuffer(glc.PIXEL_PACK_BUFFER, muestreo.pbo);
+    glc.bufferData(glc.PIXEL_PACK_BUFFER, 16 * 4 * 4, glc.STREAM_READ);
+    glc.bindBuffer(glc.PIXEL_PACK_BUFFER, null);
+  }
+  renderer.setRenderTarget(muestreo.rt);
+  glc.bindBuffer(glc.PIXEL_PACK_BUFFER, muestreo.pbo);
+  glc.readPixels(0, 0, 16, 1, glc.RGBA, glc.FLOAT, 0);
+  glc.bindBuffer(glc.PIXEL_PACK_BUFFER, null);
+  renderer.setRenderTarget(null);
+  muestreo.fence = glc.fenceSync(glc.SYNC_GPU_COMMANDS_COMPLETE, 0);
+}
+
+/* ------------------------- Salpicaduras y rociones -------------------------
+   Gotas balísticas en CPU (pocas: 900 como máximo), iluminadas en GPU como el rocío.
+   Corona al entrar la boya rápido y rocío de proa del barco según su velocidad y lo
+   que golpea contra la ola. Al caer al agua desaparecen. */
+const GOTAS_N = 900;
+const gotas = { pos: new Float32Array(GOTAS_N * 3), vel: new Float32Array(GOTAS_N * 3),
+                vida: new Float32Array(GOTAS_N), suelo: new Float32Array(GOTAS_N),
+                tam: new Float32Array(GOTAS_N), sig: 0, acumProa: 0 };
+const gotasGeo = new THREE.BufferGeometry();
+gotasGeo.setAttribute('position', new THREE.BufferAttribute(gotas.pos, 3).setUsage(THREE.DynamicDrawUsage));
+gotasGeo.setAttribute('aVida', new THREE.BufferAttribute(gotas.vida, 1).setUsage(THREE.DynamicDrawUsage));
+gotasGeo.setAttribute('aTam', new THREE.BufferAttribute(gotas.tam, 1));
+const GOTAS_VERT = COMMON + SKY_SAMPLE + ATMOS_GLSL + /* glsl */`
+attribute float aVida, aTam;
+uniform float uPix;
+varying float vAlpha;
+varying vec3 vColor;
+void main(){
+  vec4 mv = viewMatrix * vec4(position, 1.0);
+  float dist = max(-mv.z, 0.5);
+  float t = aTam * uPix / dist;
+  gl_PointSize = aVida > 0.0 ? clamp(t, 1.0, 24.0) : 0.0;
+  vAlpha = aVida > 0.0 ? 0.85 * min(t * t, 1.0) * smoothstep(0.0, 0.25, aVida) : 0.0;
+  vec3 sun = normalize(uSunDir);
+  vec3 cielo = 0.5 * (skySampleLod(vec3(0.0, 1.0, 0.0), uSkyLod.y).rgb
+                    + skySampleLod(normalize(vec3(1.0, 0.25, 0.0)), uSkyLod.y).rgb);
+  float adelante = pow(max(dot(normalize(position - cameraPosition), sun), 0.0), 8.0);
+  vColor = 0.8 * (luzSol(sun, 0.0) * (0.3 + 1.5 * adelante) + cielo);
+  gl_Position = projectionMatrix * mv;
+}
+`;
+const GOTAS_FRAG = /* glsl */`
+varying float vAlpha;
+varying vec3 vColor;
+void main(){
+  float d = length(gl_PointCoord - 0.5);
+  float a = (1.0 - smoothstep(0.2, 0.5, d)) * vAlpha;
+  if (a <= 0.003) discard;
+  gl_FragColor = vec4(vColor * a, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+const gotasMesh = new THREE.Points(gotasGeo, new THREE.ShaderMaterial({
+  vertexShader: GOTAS_VERT, fragmentShader: GOTAS_FRAG,
+  uniforms: { ...skyLookup, uPix: rocioUniforms.uPix,
+              uTurbidity: skyPhys.uTurbidity, uRayleigh: skyPhys.uRayleigh, uMie: skyPhys.uMie },
+  transparent: true, blending: THREE.NormalBlending, premultipliedAlpha: true, depthWrite: false }));
+gotasMesh.frustumCulled = false; gotasMesh.renderOrder = 3;
+scene.add(gotasMesh);
+
+function lanzaGota(x, y, z, vx, vy, vz, tam){
+  const i = gotas.sig; gotas.sig = (gotas.sig + 1) % GOTAS_N;
+  gotas.pos.set([x, y, z], i * 3); gotas.vel.set([vx, vy, vz], i * 3);
+  gotas.vida[i] = 1; gotas.suelo[i] = y - 0.05; gotas.tam[i] = tam;
+}
+// Corona: gotas desde el borde, hacia fuera y arriba, repartidas en círculo.
+function salpica(x, y, z, v, r){
+  const n = Math.min(Math.round(v * 45), 260);
+  for (let k = 0; k < n; k++){
+    const a = Math.random() * 2 * PI, s = 0.3 + Math.random() * 0.7;
+    const vh = v * (0.25 + 0.35 * Math.random()), vv = v * s * 0.9;
+    lanzaGota(x + Math.cos(a) * r, y, z + Math.sin(a) * r, Math.cos(a) * vh, vv, Math.sin(a) * vh,
+              0.02 + 0.05 * Math.random());
+  }
+  gotasGeo.attributes.aTam.needsUpdate = true;
+}
+function actualizaGotas(dt){
+  if (dt <= 0) return;
+  // Rocío de proa: el agua que abre el casco sube por los costados de la proa; más
+  // cuanto más rápido va y cuanto más golpea contra la ola (agitación).
+  if (P.flotadores && P.velBarco > 2.5){
+    const agit = barco.userData.agit || 0;
+    gotas.acumProa += dt * P.velBarco * (6 + 70 * agit * agit);
+    const hx = estadoBarco.dx, hz = estadoBarco.dz, y0 = barco.position.y;
+    while (gotas.acumProa >= 1){
+      gotas.acumProa -= 1;
+      const lado = Math.random() < 0.5 ? -1 : 1, fondo = 2.2 + Math.random() * 0.8;
+      const px = estadoBarco.x + hx * fondo - hz * lado * 0.55, pz = estadoBarco.z + hz * fondo + hx * lado * 0.55;
+      const vl = P.velBarco * (0.15 + 0.2 * Math.random()), vv = P.velBarco * (0.12 + 0.25 * Math.random()) * (0.6 + agit);
+      lanzaGota(px, y0 + 0.1, pz, hx * P.velBarco * 0.5 - hz * lado * vl, vv, hz * P.velBarco * 0.5 + hx * lado * vl,
+                0.015 + 0.03 * Math.random());
+    }
+    gotasGeo.attributes.aTam.needsUpdate = true;
+  }
+  const arrastre = Math.exp(-dt * 0.6);
+  for (let i = 0; i < GOTAS_N; i++){
+    if (gotas.vida[i] <= 0) continue;
+    const o = i * 3;
+    gotas.vel[o + 1] -= 9.81 * dt;
+    gotas.vel[o] *= arrastre; gotas.vel[o + 2] *= arrastre;
+    gotas.pos[o] += gotas.vel[o] * dt; gotas.pos[o + 1] += gotas.vel[o + 1] * dt; gotas.pos[o + 2] += gotas.vel[o + 2] * dt;
+    if (gotas.pos[o + 1] < gotas.suelo[i] && gotas.vel[o + 1] < 0) gotas.vida[i] = 0;
+    else gotas.vida[i] = Math.max(gotas.vida[i] - dt * 0.2, 0.01);
+  }
+  gotasGeo.attributes.position.needsUpdate = true;
+  gotasGeo.attributes.aVida.needsUpdate = true;
+}
 
 /* Lluvia (ver LLUVIA_VERT). 9000 segmentos; la cantidad visible la decide P.lluvia. */
 const LLUVIA_N = 9000;
@@ -4073,7 +4258,10 @@ function frame(){
   if (regeneroEspectro) cpuMar.modos = null;
   const dtEsc = P.pausa ? 0 : dt * P.escalaTiempo;
   boya.visible = barco.visible = P.flotadores;
+  muestreaOlasLocales();
   if (P.flotadores){ actualizaBarco(dtEsc); actualizaBoya(dtEsc); }
+  actualizaGotas(dtEsc);
+  gotasMesh.visible = P.flotadores;
   waterUniforms.uEstelaA.value.set(estadoBarco.x, estadoBarco.z, estadoBarco.dx, estadoBarco.dz);
   waterUniforms.uEstelaB.value.set(estadoBarco.vel, P.flotadores ? P.intensidadEstela : 0, RADIO_BARCO);
   solFlot.position.set(estadoBarco.x + sunDir.x * 80, Math.max(sunDir.y, 0.05) * 80,

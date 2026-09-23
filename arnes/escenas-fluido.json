@@ -1,0 +1,60 @@
+[
+ {
+  "nombre": "kelvin3",
+  "cfg": {
+   "preajuste": "Calma glaseada",
+   "pausa": true,
+   "flotadores": true,
+   "interaccion": true,
+   "resolucionDinamica": false
+  },
+  "antes": "@@",
+  "espera": 3,
+  "fps": 0.2,
+  "medir": "window.__kelvin(3.5, 30)"
+ },
+ {
+  "nombre": "kelvin7",
+  "cfg": {},
+  "espera": 0.3,
+  "fps": 0.2,
+  "medir": "window.__olaA20(7)"
+ },
+ {
+  "nombre": "transversal5",
+  "cfg": {},
+  "espera": 0.3,
+  "fps": 0.2,
+  "medir": "window.__estela(5, 1/60, 17)"
+ },
+ {
+  "nombre": "caida60",
+  "cfg": {},
+  "espera": 0.3,
+  "fps": 0.2,
+  "medir": "window.__caida(1/60)"
+ },
+ {
+  "nombre": "caida25",
+  "cfg": {},
+  "espera": 0.3,
+  "fps": 0.2,
+  "medir": "window.__caida(1/25)"
+ },
+ {
+  "nombre": "remolino",
+  "cfg": {},
+  "espera": 0.3,
+  "fps": 0.2,
+  "medir": "window.__remolino()"
+ },
+ {
+  "nombre": "faseEspuma",
+  "cfg": {
+   "derivaEspuma": 0
+  },
+  "espera": 0.3,
+  "fps": 0.2,
+  "medir": "window.__faseEspuma()"
+ }
+]

@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "playwright-core": "^1.63.0",
+    "selenium-webdriver": "^4.49.0"
+  }
+}

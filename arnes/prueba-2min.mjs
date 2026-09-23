@@ -1,0 +1,24 @@
+// Prueba de 2 minutos §3.3: Temporal + deriva 0.3, captura espuma al inicio y al final.
+import { chromium } from 'playwright-core';
+import http from 'http';
+import fs from 'fs';
+const html = fs.readFileSync('/tmp/oceano-prueba.html', 'utf8');
+const server = http.createServer((req, res) => { res.writeHead(200, {'Content-Type':'text/html; charset=utf-8'}); res.end(html); });
+await new Promise(r => server.listen(8916, r));
+const browser = await chromium.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', args: ['--no-sandbox','--disable-dev-shm-usage'] });
+const page = await browser.newPage({ viewport: { width: 800, height: 500 } });
+const errores = [];
+page.on('pageerror', e => errores.push('pageerror: ' + e.message));
+page.on('console', m => { if (m.type() === 'error' && !m.text().includes('favicon')) errores.push(m.text()); });
+await page.goto('http://127.0.0.1:8916/');
+await page.waitForTimeout(9000);
+await page.evaluate(() => window.__apply({ preajuste: 'Temporal', derivaEspuma: 0.3, vista: 'espuma' }));
+await page.waitForTimeout(10000);
+await page.screenshot({ path: '/tmp/espuma-2min-ini.png' });
+await page.waitForTimeout(150000);
+await page.screenshot({ path: '/tmp/espuma-2min-fin.png' });
+await page.evaluate(() => window.__apply({ vista: 'final' }));
+await page.waitForTimeout(2000);
+await page.screenshot({ path: '/tmp/espuma-2min-final.png' });
+console.log('errores:', errores.length ? errores.join(' || ') : 'sin errores');
+await browser.close(); server.close();

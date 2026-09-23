@@ -203,6 +203,10 @@ const P = {
   nubesVelocidad: 1.0,
   nubesCirros: 0.30,
   nubesMedias: 0.25,   // altocúmulos
+  nubesTamano: 1.0,    // tamaño de los cúmulos
+  nubesDesarrollo: 0.0, // 0 = cúmulos bajos, 1 = torres
+  tipoCielo: 'Personalizado',
+  region: 'Templada',
   sombraNubes: 1.0,
   resolucionCielo: 2048,
 
@@ -779,40 +783,52 @@ vec2 worley(vec3 p){ return texture(uWorley, p / PERIODO_WORLEY).rg; }
    Todo cabe dentro de su celda: basta mirar una celda por muestra.
    Coordenadas: p.xz en metros (con la deriva ya sumada), p.y = altura sobre la base. */
 const float CELDA_NUBE = 4200.0;
-float celdaNube(vec2 id, out vec2 cen, out float s, out float alto, out float giro){
-  float cel = CELDA_NUBE * max(uCloudScale, 0.05);
+uniform float uNubesTam;   // tamaño de los cúmulos (1 = el de siempre)
+uniform float uNubesDes;   // desarrollo vertical: 0 = casi todos bajos, 1 = casi todos torres
+float celdaCumulo(){ return CELDA_NUBE * max(uCloudScale, 0.05) * uNubesTam; }
+// capa: 0 o 1. La segunda rejilla va desplazada media celda y con otra semilla; se
+// suma cuando la cobertura pasa de ~0.25 para que haya más nubes (y se toquen y
+// agrupen) sin que todas sean más grandes.
+float celdaNube(vec2 id, float capa, out vec2 cen, out float s, out float alto, out float giro){
+  float cel = celdaCumulo();
+  vec2 sem = id + capa * vec2(71.3, 19.7);
   // Agrupación: un campo lento decide la probabilidad de nube en la zona.
-  float grupo = fbm3(id * 0.18 + vec2(17.0, 3.0));
+  // Una octava basta (la celda ya es la unidad): fbm3 aquí costaba tres ruidos por
+  // muestra y por rejilla, y con dos rejillas era el grueso del horneado.
+  float grupo = vnoise(id * 0.3 + vec2(17.0, 3.0) + capa * 0.15);
   float prob = clamp(uCloudCover * 2.2 + (grupo - 0.5) * 1.1, 0.0, 1.0)
              * (1.0 - smoothstep(0.5, 0.8, uCloudCover));   // bajo un manto cerrado, no
-  float h1 = hash12(id + 0.37);
+  if (capa > 0.5) prob *= smoothstep(0.2, 0.45, uCloudCover);
+  float h1 = hash12(sem + 0.37);
   if (h1 >= prob) return 0.0;
-  float h2 = hash12(id + 7.13), h3 = hash12(id + 13.7), h4 = hash12(id + 29.1);
-  float h5 = hash12(id + 41.9);
+  float h2 = hash12(sem + 7.13), h3 = hash12(sem + 13.7), h4 = hash12(sem + 29.1);
+  float h5 = hash12(sem + 41.9);
   // Tamaño: muchas pequeñas y pocas grandes; crece algo con la cobertura.
   // Tope 0.38·celda: el racimo llega a 1.3·s del centro y tiene que caber en la celda
   // (si no, sale cortado en recto por el borde).
   s = min(cel * mix(0.09, 0.34, h2 * h2) * (0.85 + 0.5 * uCloudCover), cel * 0.38);
   float margen = 0.5 * cel - 1.3 * s;
-  cen = (id + 0.5) * cel + (vec2(h3, h4) - 0.5) * 2.0 * max(margen, 0.0);
+  cen = (id + 0.5 + capa * 0.5) * cel + (vec2(h3, h4) - 0.5) * 2.0 * max(margen, 0.0);
   // Desarrollo vertical: humilis (más ancho que alto) a congestus (torre).
-  float des = smoothstep(0.55, 1.0, h5) * (0.5 + 0.5 * uCloudCover);
+  float des = smoothstep(mix(0.55, -0.2, uNubesDes), 1.0, h5)
+            * mix(0.5 + 0.5 * uCloudCover, 1.0, uNubesDes);
   alto = s * mix(0.5, 1.7, des);
   // Con mucha cobertura los cúmulos se aplastan y se unen en estratocúmulos: capas
   // de bultos anchas y bajas en vez de torres sueltas.
-  float estrato = smoothstep(0.32, 0.6, uCloudCover);
+  float estrato = smoothstep(0.32, 0.6, uCloudCover) * (1.0 - uNubesDes);
   alto *= mix(1.0, 0.55, estrato);
   s *= mix(1.0, 1.15, estrato);
+  // La capa mide 2·uCloudThick: una torre más alta saldría con la cima cortada en plano.
+  alto = min(alto, 1.9 * uCloudThick);
   giro = h1 * 37.0;
   return 1.0;
 }
-// Densidad normalizada (>0 dentro) del cúmulo en p, y su altura en alto.
-float cumulo(vec3 p, out float alto){
+// Densidad normalizada (>0 dentro) del cúmulo de una rejilla en p, y su altura.
+float cumuloCapa(vec3 p, float capa, out float alto){
   alto = 1.0;
-  if (p.y < 0.0) return 0.0;
-  float cel = CELDA_NUBE * max(uCloudScale, 0.05);
-  vec2 id = floor(p.xz / cel), cen; float s, giro;
-  if (celdaNube(id, cen, s, alto, giro) < 0.5) return 0.0;
+  float cel = celdaCumulo();
+  vec2 id = floor(p.xz / cel - capa * 0.5), cen; float s, giro;
+  if (celdaNube(id, capa, cen, s, alto, giro) < 0.5) return 0.0;
   // Cizalladura: el viento sopla más fuerte arriba y la cima se adelanta a sotavento
   // (un 30 % de la altura). Es lo que inclina los cúmulos reales; derechos parecían
   // de algodón pegado.
@@ -841,12 +857,25 @@ float cumulo(vec3 p, out float alto){
   // Base plana y neta.
   return d * smoothstep(0.0, 0.03 * alto + 20.0, p.y);
 }
+// Cúmulo en p: el mayor de las dos rejillas (la segunda solo con cobertura media).
+float cumulo(vec3 p, out float alto, out float capa){
+  alto = 1.0; capa = 0.0;
+  if (p.y < 0.0) return 0.0;
+  float d = cumuloCapa(p, 0.0, alto);
+  if (uCloudCover > 0.2){
+    float a2;
+    float d2 = cumuloCapa(p, 1.0, a2);
+    if (d2 > d){ d = d2; alto = a2; capa = 1.0; }
+  }
+  return d;
+}
 // Espesor vertical (m) de la columna de cúmulo en xz, para el mapa de sombra del mar.
 float columnaCumulo(vec2 xz){
   float alto;
-  float d0 = cumulo(vec3(xz.x, 1.0, xz.y), alto);
+  float capa;
+  float d0 = cumulo(vec3(xz.x, 1.0, xz.y), alto, capa);
   if (d0 <= 0.0) return 0.0;
-  float d1 = cumulo(vec3(xz.x, alto * 0.45, xz.y), alto);
+  float d1 = cumuloCapa(vec3(xz.x, alto * 0.45, xz.y), capa, alto);
   return alto * clamp(max(d0, d1) * 1.6, 0.0, 1.0);
 }
 
@@ -919,7 +948,10 @@ vec4 skyFull(vec3 dir){
   // Desfase por téxel del mapa. Antes salía de la dirección (dir.xz·4096 + dir.y·977):
   // cerca del horizonte, bajando por una columna del mapa esa entrada casi no cambia y
   // toda la columna usaba el mismo desfase: rayas verticales en las nubes.
-  float jit = fract(hash12(gl_FragCoord.xy + 0.5) + uSemillaCielo * 0.618034);
+  // Secuencia R2 (Roberts) sobre el téxel: ruido de baja discrepancia, casi azul. Los
+  // vecinos reciben desfases bien repartidos, así el grano es fino y sin grumos, y la
+  // media de unos pocos horneados (desfase dorado por horneado) ya lo borra.
+  float jit = fract(dot(gl_FragCoord.xy, vec2(0.7548776662, 0.5698402910)) + uSemillaCielo * 0.618034);
 
   vec3 sol = luzSol(sun, h0 + grosor * 0.5);
   vec3 amb = uCieloCenit;
@@ -946,7 +978,8 @@ vec4 skyFull(vec3 dir){
     float lejos = 1.0 - 0.85 * smoothstep(12000.0, 45000.0, t);
     vec3 pc = vec3(xz.x, h - h0, xz.y) + vec3(uCloudDrift.x, 0.0, uCloudDrift.y) * (max(uCloudScale, 0.05) / 0.0007);
     float alto;
-    float dc = cumulo(pc, alto) * lejos;
+    float capa;
+    float dc = cumulo(pc, alto, capa) * lejos;
     // Con cielo muy cubierto (temporal) se añade la capa continua de antes: un manto no
     // está hecho de individuos.
     float manto = smoothstep(0.5, 0.8, uCloudCover);
@@ -994,8 +1027,10 @@ vec4 skyFull(vec3 dir){
     // altura de la pared y las caras salían rayadas en vertical.
     float e1 = ero > 0.0 ? mix(0.6, worley(q + sun * 180.0).r, ero) : 0.6;
     float a1, a2;
-    float o1 = clamp(cumulo(pc + sun * 180.0, a1) * 3.0, 0.0, 1.0);
-    float o2 = clamp(cumulo(pc + sun * 600.0, a2) * 3.0, 0.0, 1.0);
+    // Solo la rejilla de la nube que se está pintando: la sombra de las vecinas de la
+    // otra rejilla se pierde, a cambio de no duplicar el coste de la luz.
+    float o1 = pc.y + sun.y * 180.0 > 0.0 ? clamp(cumuloCapa(pc + sun * 180.0, capa, a1) * 3.0, 0.0, 1.0) : 0.0;
+    float o2 = pc.y + sun.y * 600.0 > 0.0 ? clamp(cumuloCapa(pc + sun * 600.0, capa, a2) * 3.0, 0.0, 1.0) : 0.0;
     if (manto > 0.0){
       vec2 s1 = xz + sun.xz * 180.0, s2 = xz + sun.xz * 600.0;
       float hs1 = (hn * grosor + sun.y * 180.0) / grosor, hs2 = (hn * grosor + sun.y * 600.0) / grosor;
@@ -2550,7 +2585,13 @@ void main(){
   // horizonte en vez de devolver la franja clara de bruma y nubes. En una racha más;
   // en la calma, menos.
   float dRy = 2.2 * sqrt(varM + mssRacha) * (1.0 - NoV);
-  vec3 sky = skySampleLod(normalize(vec3(R.x, max(R.y + dRy, 0.002), R.z)), skyLod(aEf)).rgb;
+  // El lóbulo real del reflejo es más ancho que aEf: a incidencia rasante las facetas
+  // reparten el rayo ~2σ arriba y abajo. Con el mip de aEf las nubes grandes salían
+  // reflejadas nítidas, como manchas blancas recortadas (y a lo lejos en cuadros del
+  // mip); en el mar abierto su reflejo es un brillo difuso roto por las olas. Más
+  // rugoso a incidencia rasante (1 − NoV).
+  float lodR = skyLod(aEf + 1.5 * sqrt(varM + mssRacha) * (1.0 - NoV));
+  vec3 sky = skySampleLod(normalize(vec3(R.x, max(R.y + dRy, 0.002), R.z)), lodR).rgb;
 
   // Rayo reflejado por debajo del horizonte: no ve cielo, ve la ola de delante.
   // Antes se le devolvía la fila v=0 del horneado, que es lo más caliente del
@@ -3059,15 +3100,27 @@ const SKY_BAKE_FRAG = COMMON + SKY_GLSL + /* glsl */`
 varying vec2 vUv;
 uniform sampler2D uHistCielo;  // horneado anterior completo
 uniform float uMezclaCielo;    // 1 = horneado nuevo sin historia
+uniform vec2  uReproy;         // m que ha derivado la capa de nubes desde el horneado de la historia
 void main(){
   float az = (vUv.x - 0.5) * 2.0 * PI;
   float y  = vUv.y * vUv.y;                 // más resolución cerca del horizonte
   float r  = sqrt(max(1.0 - y * y, 0.0));
-  vec4 nuevo = skyFull(vec3(cos(az) * r, y, sin(az) * r));
+  vec3 dir = vec3(cos(az) * r, y, sin(az) * r);
+  vec4 nuevo = skyFull(dir);
+  if (uMezclaCielo >= 1.0){ gl_FragColor = nuevo; return; }
   // Acumulación temporal: cada horneado usa otro desfase de paso en el trazado de
-  // las nubes y se promedia con el anterior. Quita el grano de 20 pasos sin pagar más.
-  gl_FragColor = uMezclaCielo >= 1.0 ? nuevo
-               : mix(textureLod(uHistCielo, vUv, 0.0), nuevo, uMezclaCielo);
+  // las nubes y se promedia con el anterior. Quita el grano sin pagar más pasos.
+  // Reproyección: con las nubes derivando, la historia de esta dirección era otro trozo
+  // de nube; lo que se ve ahora estaba uReproy metros más allá a la altura media de la
+  // capa. Sin esto la mezcla arrastraba una estela y había que mezclar deprisa (grano).
+  vec2 uvH = vUv;
+  if (y > 0.002 && dot(uReproy, uReproy) > 0.01){
+    float t = aEsfera(y, uCloudHeight + 0.5 * uCloudThick);
+    vec3 p = vec3(dir.xz * t + uReproy, y * t).xzy;
+    vec3 dH = normalize(p);
+    uvH = vec2(atan(dH.z, dH.x) * (0.5 / PI) + 0.5, sqrt(max(dH.y, 0.0)));
+  }
+  gl_FragColor = mix(textureLod(uHistCielo, uvH, 0.0), nuevo, uMezclaCielo);
 }
 `;
 
@@ -3504,6 +3557,8 @@ const skyPhys = {
   uCieloOrigen: { value: new THREE.Vector2() },
   uVientoNubes: { value: new THREE.Vector2(1, 0) },
   uNubesMedias: { value: 0 },
+  uNubesTam:    { value: 1 },
+  uNubesDes:    { value: 0 },
   uSunDir:      uSunRef,
   uCloudCover:  { value: P.nubesCobertura },
   uCloudDensity:{ value: P.nubesDensidad },
@@ -3521,7 +3576,8 @@ const skyLookup = { uSkyTex: { value: null }, uSunDir: uSunRef, uNoche: uNocheRe
 
 const skyBakeMat = new THREE.ShaderMaterial({
   vertexShader: QUAD_VERT, fragmentShader: SKY_BAKE_FRAG,
-  uniforms: { ...skyPhys, uHistCielo: { value: null }, uMezclaCielo: { value: 1 } }
+  uniforms: { ...skyPhys, uHistCielo: { value: null }, uMezclaCielo: { value: 1 },
+              uReproy: { value: new THREE.Vector2() } }
 });
 
 /* Mapa de sombra de nubes: 512² sobre una ventana de ±2 km alrededor de la cámara,
@@ -5086,6 +5142,7 @@ let bakeTimer = 1;
    mismo (~140 ms/s) a cualquier resolución; a 2048 las nubes se refrescan cada 3.2 s,
    de sobra para lo que derivan. */
 let BANDAS_CIELO = 16, PERIODO_CIELO = 1.0;
+const derivaHist = new THREE.Vector2();   // deriva de las nubes al completarse la historia (skyRT)
 const copiaCielo = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: COPY_FRAG,
   uniforms: { uSrc: { value: null } } });
 let bandaCielo = 0, cicloCielo = 0, acumCielo = 0;
@@ -5390,6 +5447,8 @@ function syncUniforms(){
   skyPhys.uMie.value = P.mie;
   skyPhys.uMieG.value = P.mieG;
   skyPhys.uCloudCover.value = P.nubesCobertura;
+  skyPhys.uNubesTam.value = P.nubesTamano;
+  skyPhys.uNubesDes.value = P.nubesDesarrollo;
   skyPhys.uNubesMedias.value = P.nubesMedias;
   skyPhys.uVientoNubes.value.set(Math.cos(P.direccionViento * PI / 180), Math.sin(P.direccionViento * PI / 180));
   skyPhys.uCloudDensity.value = P.nubesDensidad;
@@ -5415,6 +5474,41 @@ updateSun();
 syncUniforms();
 
 /* -------------------------------- GUI ---------------------------------- */
+/* Tipos de cielo: combinaciones de nubes que el usuario elige sin tocar controles uno a
+   uno. Solo fijan los parámetros de las nubes; el mar, el sol y la luz siguen siendo los
+   del preajuste. "Personalizado" no cambia nada. */
+const TIPOS_CIELO = {
+  'Personalizado': null,
+  'Despejado':            { nubesCobertura: 0.0,  nubesCirros: 0.12, nubesMedias: 0.0,  nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0 },
+  'Cúmulos de buen tiempo': { nubesCobertura: 0.26, nubesCirros: 0.2, nubesMedias: 0.0, nubesTamano: 1.0, nubesDesarrollo: 0.05, nubesEspesor: 900,  nubesDensidad: 1.0 },
+  'Cúmulos grandes':      { nubesCobertura: 0.34, nubesCirros: 0.15, nubesMedias: 0.1,  nubesTamano: 1.8, nubesDesarrollo: 0.45, nubesEspesor: 1600, nubesDensidad: 1.1 },
+  'Torres de cúmulo':     { nubesCobertura: 0.3,  nubesCirros: 0.25, nubesMedias: 0.0,  nubesTamano: 2.2, nubesDesarrollo: 0.9,  nubesEspesor: 2800, nubesDensidad: 1.2 },
+  'Campo de cúmulos':     { nubesCobertura: 0.42, nubesCirros: 0.1,  nubesMedias: 0.15, nubesTamano: 1.3, nubesDesarrollo: 0.3,  nubesEspesor: 1300, nubesDensidad: 1.1 },
+  'Cielo aborregado':     { nubesCobertura: 0.12, nubesCirros: 0.3,  nubesMedias: 0.95, nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0 },
+  'Estratocúmulos':       { nubesCobertura: 0.52, nubesCirros: 0.0,  nubesMedias: 0.2,  nubesTamano: 1.5, nubesDesarrollo: 0.0,  nubesEspesor: 800,  nubesDensidad: 1.2 },
+  'Cubierto':             { nubesCobertura: 0.82, nubesCirros: 0.0,  nubesMedias: 0.0,  nubesTamano: 1.0, nubesDesarrollo: 0.0,  nubesEspesor: 1400, nubesDensidad: 1.4 },
+  'Cirros altos':         { nubesCobertura: 0.05, nubesCirros: 0.9,  nubesMedias: 0.1,  nubesTamano: 1.0, nubesDesarrollo: 0.0, nubesEspesor: 900,  nubesDensidad: 1.0 },
+};
+/* Región: la latitud cambia la altura a la que condensan los cúmulos (bajo en los
+   alisios del trópico, ~600-800 m), cuánto crecen (más convección con mar caliente), la
+   bruma y el agua. Se aplica encima del tipo de cielo. */
+const REGIONES = {
+  'Tropical': { nubesAltura: 700,  espesor: 1.3, desarrollo: 0.25, turbidez: 3.0, tipoAgua: 'IB',  profundidadOptica: 12 },
+  'Templada': { nubesAltura: 1200, espesor: 1.0, desarrollo: 0.0,  turbidez: 4.0, tipoAgua: 'II',  profundidadOptica: 8 },
+  'Subpolar': { nubesAltura: 800,  espesor: 0.75, desarrollo: -0.2, turbidez: 2.2, tipoAgua: 'III', profundidadOptica: 6 },
+};
+function aplicaCielo(){
+  const t = TIPOS_CIELO[P.tipoCielo], r = REGIONES[P.region];
+  if (t){
+    Object.assign(P, t);
+    P.nubesEspesor = Math.round(t.nubesEspesor * r.espesor);
+    P.nubesDesarrollo = Math.min(1, Math.max(0, t.nubesDesarrollo + r.desarrollo));
+  }
+  Object.assign(P, { nubesAltura: r.nubesAltura, turbidez: r.turbidez, tipoAgua: r.tipoAgua,
+                     profundidadOptica: r.profundidadOptica });
+  syncUniforms(); refresh();
+}
+
 const gui = new GUI({ title: 'Océano', width: 306 });
 
 const gSim = gui.addFolder('Oleaje');
@@ -5469,7 +5563,11 @@ gSwell.add(P, 'swellDispersion', 2, 120, 1).name('concentración').onChange(swOn
 gSwell.add(P, 'swellAncho', 0.02, 0.6, 0.01).name('ancho de banda').onChange(swOn);
 
 const gClouds = gui.addFolder('Nubes');
+gClouds.add(P, 'tipoCielo', Object.keys(TIPOS_CIELO)).name('tipo de cielo').onChange(aplicaCielo);
+gClouds.add(P, 'region', Object.keys(REGIONES)).name('región').onChange(aplicaCielo);
 gClouds.add(P, 'nubesCobertura', 0, 1, 0.01).name('cobertura');
+gClouds.add(P, 'nubesTamano', 0.5, 2.5, 0.05).name('tamaño de los cúmulos');
+gClouds.add(P, 'nubesDesarrollo', 0, 1, 0.01).name('desarrollo vertical');
 gClouds.add(P, 'nubesDensidad', 0, 1.5, 0.01).name('densidad');
 gClouds.add(P, 'nubesEscala', 0.2, 4, 0.05).name('escala');
 gClouds.add(P, 'nubesAltura', 400, 6000, 50).name('altura (m)');
@@ -5823,7 +5921,8 @@ function frame(){
   solFlot.intensity = reflSol.intensity = 1.6 * fN * Math.min(lT / 0.93, 1.1);
   const sig = [P.turbidez, P.rayleigh, P.mie, P.mieG, P.elevacionSol, P.azimutSol,
                P.nubesCobertura, P.nubesDensidad, P.nubesAltura, P.nubesEscala,
-               P.nubesCirros, P.nubesEspesor, P.noche, P.nubesMedias, P.direccionViento].join(',');
+               P.nubesCirros, P.nubesEspesor, P.noche, P.nubesMedias, P.direccionViento,
+               P.nubesTamano, P.nubesDesarrollo].join(',');
   // Las nubes derivan muy despacio. El horneado volumétrico es caro, así que mientras
   // solo derivan se rehornea una banda de filas por fotograma (el mapa entero cada
   // BANDAS_CIELO fotogramas); si cambia un parámetro se hornea entero de golpe.
@@ -5854,15 +5953,18 @@ function frame(){
     // quedaba en el 89 % de su brillo (medido: cenit 0.165 frente a 0.185).
     bu.uHistCielo.value = null;
     blit(skyBakeMat, skyRT);
+    derivaHist.copy(skyPhys.uCloudDrift.value);
     // El de trabajo se copia en vez de hornearse otra vez: a 2048 cada horneado entero
     // cuesta ~0.45 s en la Intel HD 6000 y al arrastrar un control se notaba el doble.
     copiaCielo.uniforms.uSrc.value = skyRT.texture;
     blit(copiaCielo, skyRTTrabajo);
     bandaCielo = 0; cicloCielo = 0;
   } else if ((nubesVivas || cicloCielo < 30)
-             && (acumCielo = Math.min(acumCielo + dt * BANDAS_CIELO / PERIODO_CIELO, 1.5)) >= 1){
+             && (acumCielo = Math.min(acumCielo + dt * BANDAS_CIELO / PERIODO_CIELO
+                 * (P.nubesCobertura > 0.2 ? 0.7 : 1), 1.5)) >= 1){
     // Bandas del mapa de trabajo a ritmo de reloj (una vuelta completa cada
-    // PERIODO_CIELO s), no una por fotograma: las nubes derivan décimas de grado por
+    // PERIODO_CIELO s; con cobertura > 0.2 hay dos rejillas de cúmulos y cada banda
+    // cuesta ~1.4 veces más, así que se va más despacio para gastar lo mismo por segundo), no una por fotograma: las nubes derivan décimas de grado por
     // segundo y la mezcla temporal suaviza el paso. A 40 fps son ~0.4 bandas por
     // fotograma en vez de 1. Con el cielo quieto se siguen haciendo unos ciclos para
     // que el promedio converja.
@@ -5872,6 +5974,8 @@ function frame(){
     skyRTTrabajo.texture.generateMipmaps = bandaCielo === BANDAS_CIELO - 1;
     bu.uHistCielo.value = skyRT.texture;
     bu.uMezclaCielo.value = 0.1;
+    bu.uReproy.value.subVectors(skyPhys.uCloudDrift.value, derivaHist)
+      .multiplyScalar(Math.max(P.nubesEscala, 0.05) / 0.0007);
     bu.uSemillaCielo.value = (bu.uSemillaCielo.value + 1) % 1000;
     skyRTTrabajo.scissor.set(0, bandaCielo * alto, skyRT.width, alto);
     skyRTTrabajo.scissorTest = true;
@@ -5882,6 +5986,8 @@ function frame(){
       bandaCielo = 0; cicloCielo++;
       [skyRT, skyRTTrabajo] = [skyRTTrabajo, skyRT];
       skyLookup.uSkyTex.value = skyRT.texture;
+      // Deriva con la que se completó el mapa que pasa a ser la historia.
+      derivaHist.copy(skyPhys.uCloudDrift.value);
     }
   }
   if (cambioCielo || lejosDelCentro || (nubesVivas && bakeTimer > 1 / 12)){

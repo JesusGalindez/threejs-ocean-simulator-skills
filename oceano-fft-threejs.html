@@ -876,6 +876,26 @@ float cumuloCapa(vec3 p, float capa, out float alto){
     float dy = (p.y - yk) / ry;
     d = max(d, 1.0 - sqrt(h2 + dy * dy));
   }
+  // Torres (más altas que anchas): una corona de tres burbujas grandes arriba, abiertas
+  // hacia fuera. Un congestus se ensancha en la cima en coliflor; con los tres niveles
+  // solos la torre acababa en columna de ancho uniforme.
+  if (asp > 1.1){
+    float corona = smoothstep(1.1, 1.6, asp);
+    for (int k = 0; k < 3; k++){
+      float fk = float(k);
+      float hk = fract(h0 * 7.7 + fk * 0.6180340);
+      float a = giro * 2.3 + fk * 2.0944 + 0.9 * (hk - 0.5);
+      vec2 ck = vec2(cos(a), sin(a)) * s * mix(0.25, 0.4, hk) + uVientoNubes * (0.15 * alto);
+      float rk = s * mix(0.42, 0.55, hk) * corona;
+      if (rk < 1.0) continue;
+      float yk = alto * mix(0.72, 0.84, fract(hk * 3.3));
+      vec2 dr = (r - ck) / rk;
+      float h2 = dot(dr, dr);
+      if (h2 >= 1.0) continue;
+      float dy = (p.y - yk) / (rk * 0.8);
+      d = max(d, 1.0 - sqrt(h2 + dy * dy));
+    }
+  }
   // Base plana y neta.
   return d * smoothstep(0.0, 0.03 * alto + 20.0, p.y);
 }

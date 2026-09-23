@@ -992,27 +992,196 @@ void main(){
 }
 `;
 
+/* Velocidad horizontal de las olas locales en la superficie, u = ∇φ, desde el mismo
+   espectro ya rotado: ψ̂ se separa de ĥ por simetría hermítica (ambos campos son reales),
+   φ̂ = (ω/K)·ψ̂ y û = i·k·φ̂. Las dos componentes, reales, se empaquetan en una sola
+   transformada inversa: U = ûx + i·ûz. */
+const SIM_VELOLA_FRAG = COMMON + /* glsl */`
+uniform sampler2D uA;
+uniform float uSimN, uSimL, uProf;
+void main(){
+  vec2 m = floor(gl_FragCoord.xy);
+  vec2 mp = m - uSimN * step(uSimN * 0.5, m);
+  vec2 k = mp * (2.0 * PI / uSimL);
+  float kl = length(k);
+  float K = kl * tanh(min(kl * uProf, 20.0));
+  if (K < 1e-6){ gl_FragColor = vec4(0.0); return; }
+  vec2 z  = texture2D(uA, (m + 0.5) / uSimN).rg;
+  vec2 zm = texture2D(uA, (mod(uSimN - m, uSimN) + 0.5) / uSimN).rg;   // z(−k)
+  vec2 a = vec2(z.x - zm.x, z.y + zm.y);               // z − conj(z(−k)) = 2i·ψ̂
+  vec2 psi = vec2(a.y, -a.x) * 0.5;
+  vec2 phi = psi * (sqrt(G * K) / K);
+  vec2 iphi = vec2(-phi.y, phi.x);
+  // Signo verificado: sobre una estela de Kelvin de 0.16 m con espuma inicial uniforme,
+  // tras medio periodo la espuma se correlaciona +0.76 con la altura (en fase con las
+  // crestas, como exige el transporte conservativo); con el signo opuesto sale −0.75.
+  gl_FragColor = vec4(k.x * iphi - k.y * phi, 0.0, 0.0); // i·kx·φ̂ + i·(i·kz·φ̂)
+}
+`;
+
+/* Corriente horizontal 2D (fluido incompresible, "stable fluids" de Stam) a 128² sobre
+   la misma zona. Las olas lineales solo oscilan: no dejan remolinos. Los remolinos, la
+   estela turbulenta de la hélice y el agua que arrastra la boya al moverla son corriente,
+   y es lo que enrolla la espuma en espirales y filamentos. */
+const CORR_GLSL = SIMLOC_GLSL + /* glsl */`
+uniform float uNC;             // resolución de la corriente
+uniform float uDt;
+uniform sampler2D uCorr;
+vec2 texC(vec2 ij){ return (ij + 0.5) / uNC; }
+float hashT(vec3 p){ p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+float ruidoT(vec3 p){
+  vec3 i = floor(p), f = fract(p); vec3 u = f * f * (3.0 - 2.0 * f); vec2 e = vec2(1.0, 0.0);
+  return mix(mix(mix(hashT(i), hashT(i + e.xyy), u.x), mix(hashT(i + e.yxy), hashT(i + e.xxy), u.x), u.y),
+             mix(mix(hashT(i + e.yyx), hashT(i + e.xyx), u.x), mix(hashT(i + e.yxx), hashT(i + e.xxx), u.x), u.y), u.z);
+}
+// Velocidad sin divergencia (rotacional de un ruido que cambia con el tiempo), escala ~2.5 m.
+vec2 turbulencia(vec2 xz, float t){
+  float e = 0.4, sc = 1.0 / 2.5;
+  vec3 p = vec3(xz * sc, t * 0.8);
+  float nx = ruidoT(p + vec3(e, 0.0, 0.0)) - ruidoT(p - vec3(e, 0.0, 0.0));
+  float nz = ruidoT(p + vec3(0.0, e, 0.0)) - ruidoT(p - vec3(0.0, e, 0.0));
+  return vec2(nz, -nx) / (2.0 * e);
+}
+vec2 xzC(vec2 ij){ return uSimOrigen + (ij + 0.5) * (uSimL / uNC); }
+`;
+// Advección semilagrangiana + fuerzas de los objetos + frenado.
+const CORR_ADV_FRAG = CORR_GLSL + /* glsl */`
+uniform vec2  uDesplazaC;       // téxeles de corriente que se ha movido la zona
+uniform vec2  uVelBarcoV, uVelBoya;
+uniform float uVelBarco, uTiempo;
+void main(){
+  vec2 ij = floor(gl_FragCoord.xy);
+  float dx = uSimL / uNC;
+  vec2 c0 = texture2D(uCorr, texC(ij + uDesplazaC)).rg;
+  vec2 src = ij + uDesplazaC - c0 * uDt / dx;
+  vec2 c = (all(greaterThanEqual(src, vec2(0.0))) && all(lessThan(src, vec2(uNC))))
+         ? texture2D(uCorr, texC(src)).rg : vec2(0.0);
+  vec2 xz = xzC(ij);
+  if (uObjActivo > 0.5){
+    // El casco arrastra el agua que toca (capa límite): la corriente de estela que
+    // sigue al barco.
+    float mc = smoothstep(0.02, 0.12, caladoCasco(xz, uBarcoInv));
+    c += (uVelBarcoV * 0.6 - c) * mc * min(1.0, uDt * 6.0);
+    // Chorro de la hélice: hacia atrás respecto al casco, estrecho y turbulento en los
+    // bordes (la cizalla entre chorro y agua quieta es donde nacen los remolinos).
+    vec3 lp = (uBarcoInv * vec4(xz.x, 0.0, xz.y, 1.0)).xyz;
+    float tras = -2.3 - lp.z;
+    float chorro = step(0.0, tras) * (1.0 - smoothstep(1.0, 5.0, tras))
+                 * (1.0 - smoothstep(0.4, 0.9, abs(lp.x)));
+    vec2 atras = -normalize(uVelBarcoV + vec2(1e-5, 0.0));
+    c += (atras * uVelBarco * 0.35 - c) * chorro * min(1.0, uDt * 4.0);
+    // Turbulencia de la estela: a 1 m por téxel la cizalla del chorro (1–2 m de ancho)
+    // no llega a enrollarse sola; se inyecta como rotacional de ruido en la cola, que
+    // se ensancha y se apaga en ~25 m. La corriente la transporta y la frena, y es lo
+    // que deshilacha la espuma en filamentos y remolinos.
+    float cola = step(0.0, tras) * (1.0 - smoothstep(8.0, 25.0, tras))
+               * (1.0 - smoothstep(0.8 + tras * 0.15, 1.6 + tras * 0.2, abs(lp.x)));
+    c += turbulencia(xz, uTiempo) * uVelBarco * 0.35 * cola * uDt * 3.0;
+    // La boya arrastrada empuja el agua que ocupa.
+    float mb = 1.0 - smoothstep(uBoyaA.w * 0.8, uBoyaA.w * 1.6, length(xz - uBoyaA.xz));
+    mb *= step(-uBoyaA.w, uBoyaA.y) * step(uBoyaA.y, uBoyaA.w);   // solo si toca el agua
+    c += (uVelBoya - c) * mb * min(1.0, uDt * 8.0);
+    // Detrás de la boya en movimiento: estela turbulenta (calle de vórtices).
+    float vb = length(uVelBoya);
+    if (vb > 0.05){
+      vec2 dirB = uVelBoya / vb, r = xz - uBoyaA.xz;
+      float trasB = -dot(r, dirB), latB = abs(dot(r, vec2(-dirB.y, dirB.x)));
+      float colaB = step(0.0, trasB) * (1.0 - smoothstep(2.0, 8.0, trasB)) * (1.0 - smoothstep(0.8, 1.8 + trasB * 0.2, latB));
+      c += turbulencia(xz, uTiempo) * vb * 0.8 * colaB * uDt * 3.0 * step(-uBoyaA.w, uBoyaA.y);
+    }
+  }
+  c *= exp(-uDt / 10.0);                 // la corriente se frena en ~10 s
+  vec2 uv = (ij + 0.5) / uNC, e = min(uv, 1.0 - uv);
+  c *= 1.0 - (1.0 - smoothstep(0.0, 0.1, min(e.x, e.y))) * min(1.0, uDt * 6.0);
+  gl_FragColor = vec4(c, 0.0, 1.0);
+}
+`;
+const CORR_ROT_FRAG = CORR_GLSL + /* glsl */`
+void main(){
+  vec2 ij = floor(gl_FragCoord.xy); float dx = uSimL / uNC;
+  float w = (texture2D(uCorr, texC(ij + vec2(1.0, 0.0))).g - texture2D(uCorr, texC(ij - vec2(1.0, 0.0))).g
+           - texture2D(uCorr, texC(ij + vec2(0.0, 1.0))).r + texture2D(uCorr, texC(ij - vec2(0.0, 1.0))).r) / (2.0 * dx);
+  gl_FragColor = vec4(w, 0.0, 0.0, 1.0);
+}
+`;
+// Confinamiento de vorticidad (Fedkiw 2001): devuelve el giro que la advección
+// semilagrangiana difumina, para que los remolinos duren.
+const CORR_CONF_FRAG = CORR_GLSL + /* glsl */`
+uniform sampler2D uRot;
+uniform float uEps;
+void main(){
+  vec2 ij = floor(gl_FragCoord.xy); float dx = uSimL / uNC;
+  float wl = abs(texture2D(uRot, texC(ij - vec2(1.0, 0.0))).r), wr = abs(texture2D(uRot, texC(ij + vec2(1.0, 0.0))).r);
+  float wb = abs(texture2D(uRot, texC(ij - vec2(0.0, 1.0))).r), wt = abs(texture2D(uRot, texC(ij + vec2(0.0, 1.0))).r);
+  float w = texture2D(uRot, texC(ij)).r;
+  vec2 eta = vec2(wr - wl, wt - wb);
+  vec2 n = eta / (length(eta) + 1e-5);
+  vec2 f = uEps * dx * vec2(n.y, -n.x) * w;
+  vec2 c = texture2D(uCorr, texC(ij)).rg + f * uDt;
+  gl_FragColor = vec4(c, 0.0, 1.0);
+}
+`;
+const CORR_DIV_FRAG = CORR_GLSL + /* glsl */`
+void main(){
+  vec2 ij = floor(gl_FragCoord.xy); float dx = uSimL / uNC;
+  float d = (texture2D(uCorr, texC(ij + vec2(1.0, 0.0))).r - texture2D(uCorr, texC(ij - vec2(1.0, 0.0))).r
+           + texture2D(uCorr, texC(ij + vec2(0.0, 1.0))).g - texture2D(uCorr, texC(ij - vec2(0.0, 1.0))).g) / (2.0 * dx);
+  gl_FragColor = vec4(d, 0.0, 0.0, 1.0);
+}
+`;
+const CORR_JACOBI_FRAG = CORR_GLSL + /* glsl */`
+uniform sampler2D uPres, uDiv;
+void main(){
+  vec2 ij = floor(gl_FragCoord.xy); float dx = uSimL / uNC;
+  float p = texture2D(uPres, texC(ij + vec2(1.0, 0.0))).r + texture2D(uPres, texC(ij - vec2(1.0, 0.0))).r
+          + texture2D(uPres, texC(ij + vec2(0.0, 1.0))).r + texture2D(uPres, texC(ij - vec2(0.0, 1.0))).r;
+  gl_FragColor = vec4((p - texture2D(uDiv, texC(ij)).r * dx * dx) * 0.25, 0.0, 0.0, 1.0);
+}
+`;
+const CORR_PROY_FRAG = CORR_GLSL + /* glsl */`
+uniform sampler2D uPres;
+void main(){
+  vec2 ij = floor(gl_FragCoord.xy); float dx = uSimL / uNC;
+  vec2 g = vec2(texture2D(uPres, texC(ij + vec2(1.0, 0.0))).r - texture2D(uPres, texC(ij - vec2(1.0, 0.0))).r,
+                texture2D(uPres, texC(ij + vec2(0.0, 1.0))).r - texture2D(uPres, texC(ij - vec2(0.0, 1.0))).r) / (2.0 * dx);
+  gl_FragColor = vec4(texture2D(uCorr, texC(ij)).rg - g, 0.0, 1.0);
+}
+`;
+
 /* Agua aireada: burbujas que deja la hélice, el casco al abrirse paso y las crestas
    que rompen. Deriva con el viento, se difunde (D ≈ 0.25 m²/s) y se deshace en ~18 s.
    Todo va por segundo simulado, no por fotograma. */
 const SIM_ESPUMA_FRAG = SIMLOC_GLSL + /* glsl */`
-uniform sampler2D uEsp, uQ;
+uniform sampler2D uEsp, uQ, uVelOla, uCorr;
 uniform vec2  uDesplaza, uDeriva;   // uDeriva en metros por paso
 uniform float uDt, uTau, uVelBarco;
 uniform mat4  uBarcoInvPrev;
 uniform vec4  uBoyaB;
-float lee(vec2 ij){
-  vec2 src = ij + uDesplaza;
-  if (any(lessThan(src, vec2(0.0))) || any(greaterThanEqual(src, vec2(uSimN)))) return 0.0;
-  return texture2D(uEsp, (src + 0.5 - uDeriva * (uSimN / uSimL)) / uSimN).r;
+uniform vec2  uVelBoyaE;          // velocidad horizontal de la boya (m/s)
+// Posición de origen (téxeles del campo anterior) y lectura con fuera = 0.
+float lee(vec2 src){
+  if (any(lessThan(src, vec2(-0.5))) || any(greaterThan(src, vec2(uSimN - 0.5)))) return 0.0;
+  return texture2D(uEsp, (src + 0.5) / uSimN).r;
 }
+vec2 velOla(vec2 ij){ return texture2D(uVelOla, (ij + 0.5) / uSimN).rg / (uSimN * uSimN); }
 void main(){
   vec2 ij = floor(gl_FragCoord.xy);
   float dx = uSimL / uSimN;
-  float f = lee(ij);
-  float lap = lee(ij + vec2(1.0, 0.0)) + lee(ij - vec2(1.0, 0.0))
-            + lee(ij + vec2(0.0, 1.0)) + lee(ij - vec2(0.0, 1.0)) - 4.0 * f;
-  f += lap * 0.25 * uDt / (dx * dx);
+  // Transporte: la espuma va con el agua — velocidad orbital de las olas locales más la
+  // corriente (remolinos, chorro de la hélice) más la deriva del viento. Antes solo
+  // derivaba con el viento y se difundía: salía una mancha, no vetas enrolladas.
+  vec2 vel = velOla(ij) + texture2D(uCorr, (ij + 0.5) / uSimN).rg;
+  vec2 src = ij + uDesplaza - (vel * uDt + uDeriva) / dx;
+  float f = lee(src);
+  float lap = lee(src + vec2(1.0, 0.0)) + lee(src - vec2(1.0, 0.0))
+            + lee(src + vec2(0.0, 1.0)) + lee(src - vec2(0.0, 1.0)) - 4.0 * f;
+  f += lap * 0.08 * uDt / (dx * dx);
+  // Forma conservativa: donde el agua de las olas converge (crestas que avanzan) la
+  // espuma se concentra y donde diverge se aclara. Eso dibuja las líneas finas de
+  // espuma sobre las crestas de los anillos.
+  float div = (velOla(ij + vec2(1.0, 0.0)).x - velOla(ij - vec2(1.0, 0.0)).x
+             + velOla(ij + vec2(0.0, 1.0)).y - velOla(ij - vec2(0.0, 1.0)).y) / (2.0 * dx);
+  f *= exp(-clamp(div, -2.0, 2.0) * uDt);
   f *= exp(-uDt / uTau);
   vec2 xz = xzTexel(ij);
   if (uObjActivo > 0.5){
@@ -1020,6 +1189,10 @@ void main(){
     float dAhora = caladoCasco(xz, uBarcoInv) + caladoBoya(xz, uBoyaA);
     float dAntes = caladoCasco(xz, uBarcoInvPrev) + caladoBoya(xz, uBoyaB);
     f += abs(dAhora - dAntes) * 0.5;
+    // La boya arrastrada rompe el agua en su borde y deja burbujas detrás.
+    float rb = length(xz - uBoyaA.xz);
+    float borde = smoothstep(uBoyaA.w * 0.6, uBoyaA.w * 0.95, rb) * (1.0 - smoothstep(uBoyaA.w * 1.1, uBoyaA.w * 1.8, rb));
+    f += length(uVelBoyaE) * 0.8 * borde * uDt * step(-uBoyaA.w, uBoyaA.y) * step(uBoyaA.y, uBoyaA.w);
     // Chorro de la hélice, detrás del espejo de popa.
     vec3 lp = (uBarcoInv * vec4(xz.x, 0.0, xz.y, 1.0)).xyz;
     float tras = -2.3 - lp.z;
@@ -2920,11 +3093,72 @@ const simEspuma = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentSh
   uniforms: { ...simComun, uEsp: { value: null }, uQ: { value: null },
               uDesplaza: simPrep.uniforms.uDesplaza, uDeriva: { value: new THREE.Vector2() },
               uTau: { value: 18 }, uVelBarco: { value: 0 },
+              uVelOla: { value: null }, uCorr: { value: null }, uVelBoyaE: { value: new THREE.Vector2() },
               uBarcoInvPrev: { value: new THREE.Matrix4() }, uBoyaB: { value: new THREE.Vector4() } } });
 const simFFT = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: BUTTERFLY_FRAG,
   uniforms: { uButterfly: { value: butterflyTexture(SIM_N) }, uSrc: { value: null },
               uStage: { value: 0 }, uStages: { value: Math.log2(SIM_N) }, uN: { value: SIM_N },
               uVertical: { value: 0 } } });
+
+// Velocidad de las olas y corriente (fase 3).
+const SIM_NC = 128;
+function nuevoCorrRT(){
+  return new THREE.WebGLRenderTarget(SIM_NC, SIM_NC, {
+    type: RT_TYPE, format: THREE.RGFormat,
+    minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+    wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping,
+    depthBuffer: false, stencilBuffer: false
+  });
+}
+simLocal.velOla = nuevoSimRT(RT_TYPE, THREE.RGFormat);
+simLocal.corr = [nuevoCorrRT(), nuevoCorrRT()]; simLocal.ic = 0;
+simLocal.rot = nuevoCorrRT(); simLocal.div = nuevoCorrRT();
+simLocal.pres = [nuevoCorrRT(), nuevoCorrRT()];
+simLocal.boyaXZ = new THREE.Vector2();
+const corrComun = { ...simComun, uNC: { value: SIM_NC }, uCorr: { value: null } };
+const corrMat = (frag, extra) => new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: frag,
+  uniforms: { ...corrComun, uCorr: { value: null }, ...(extra || {}) } });
+const simVelOla = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: SIM_VELOLA_FRAG,
+  uniforms: { uA: { value: null }, uSimN: simComun.uSimN, uSimL: simComun.uSimL, uProf: { value: 300 } } });
+const corrAdv = corrMat(CORR_ADV_FRAG, { uDesplazaC: { value: new THREE.Vector2() },
+  uVelBarcoV: { value: new THREE.Vector2() }, uVelBoya: { value: new THREE.Vector2() }, uVelBarco: { value: 0 },
+  uTiempo: { value: 0 } });
+const corrRot = corrMat(CORR_ROT_FRAG);
+// ε = 2.5 hacía crecer la vorticidad sin fuerza que la alimentase (medido: a los 10 s de
+// soltar la boya la corriente volvía a 1.6 m/s). Con 0.8 se conserva y decae.
+const corrConf = corrMat(CORR_CONF_FRAG, { uRot: { value: null }, uEps: { value: 0.8 } });
+const corrDiv = corrMat(CORR_DIV_FRAG);
+const corrJacobi = corrMat(CORR_JACOBI_FRAG, { uPres: { value: null }, uDiv: { value: null } });
+const corrProy = corrMat(CORR_PROY_FRAG, { uPres: { value: null } });
+const CORR_JACOBI_N = 12;
+
+function pasoCorriente(di, dj){
+  const sc = simLocal, uA = corrAdv.uniforms;
+  uA.uDesplazaC.value.set(di * SIM_NC / SIM_N, dj * SIM_NC / SIM_N);
+  uA.uCorr.value = sc.corr[sc.ic].texture;
+  uA.uVelBarcoV.value.set(estadoBarco.dx * P.velBarco, estadoBarco.dz * P.velBarco);
+  uA.uVelBarco.value = P.velBarco;
+  const b = simComun.uBoyaA.value;
+  uA.uVelBoya.value.set((b.x - sc.boyaXZ.x) / SIM_DT, (b.z - sc.boyaXZ.y) / SIM_DT).clampLength(0, 8);
+  sc.boyaXZ.set(b.x, b.z);
+  uA.uTiempo.value += SIM_DT;
+  simEspuma.uniforms.uVelBoyaE.value.copy(uA.uVelBoya.value);
+  sc.ic = 1 - sc.ic; blit(corrAdv, sc.corr[sc.ic]);
+  corrRot.uniforms.uCorr.value = sc.corr[sc.ic].texture; blit(corrRot, sc.rot);
+  corrConf.uniforms.uCorr.value = sc.corr[sc.ic].texture; corrConf.uniforms.uRot.value = sc.rot.texture;
+  sc.ic = 1 - sc.ic; blit(corrConf, sc.corr[sc.ic]);
+  corrDiv.uniforms.uCorr.value = sc.corr[sc.ic].texture; blit(corrDiv, sc.div);
+  // Presión: Jacobi desde cero (la corriente es suave, 12 iteraciones bastan).
+  for (const rt of sc.pres){ renderer.setRenderTarget(rt); renderer.setClearColor(0, 1); renderer.clear(); }
+  renderer.setRenderTarget(null); renderer.setClearColor(0x000000, 1);
+  corrJacobi.uniforms.uDiv.value = sc.div.texture;
+  let ip = 0;
+  for (let k = 0; k < CORR_JACOBI_N; k++){
+    corrJacobi.uniforms.uPres.value = sc.pres[ip].texture; ip = 1 - ip; blit(corrJacobi, sc.pres[ip]);
+  }
+  corrProy.uniforms.uCorr.value = sc.corr[sc.ic].texture; corrProy.uniforms.uPres.value = sc.pres[ip].texture;
+  sc.ic = 1 - sc.ic; blit(corrProy, sc.corr[sc.ic]);
+}
 
 // IDFT 2D sin normalizar (la misma mariposa que el oleaje).
 function fftSim(src, dst){
@@ -2939,7 +3173,8 @@ function fftSim(src, dst){
 }
 
 function limpiaSimLocal(){
-  for (const rt of [...simLocal.q, ...simLocal.esp]){ renderer.setRenderTarget(rt); renderer.setClearColor(0, 1); renderer.clear(); }
+  for (const rt of [...simLocal.q, ...simLocal.esp, ...(simLocal.corr || []), simLocal.velOla].filter(Boolean)){
+    renderer.setRenderTarget(rt); renderer.setClearColor(0, 1); renderer.clear(); }
   renderer.setRenderTarget(null); renderer.setClearColor(0x000000, 1);
 }
 
@@ -2958,10 +3193,19 @@ function unPasoSimLocal(di, dj){
   simCierre.uniforms.uC.value = simLocal.salida.texture;
   simLocal.iq = 1 - simLocal.iq;
   blit(simCierre, simLocal.q[simLocal.iq]);
+  // Velocidad de las olas en la superficie, del espectro ya rotado (sigue en entrada).
+  simVelOla.uniforms.uA.value = simLocal.entrada.texture;
+  simVelOla.uniforms.uProf.value = P.profundidad;
+  blit(simVelOla, simLocal.espectro);
+  fftSim(simLocal.espectro.texture, simLocal.velOla);
+  // Corriente
+  pasoCorriente(di, dj);
   // Agua aireada
   const ue = simEspuma.uniforms;
   ue.uEsp.value = simLocal.esp[simLocal.ie].texture;
   ue.uQ.value = simLocal.q[simLocal.iq].texture;
+  ue.uVelOla.value = simLocal.velOla.texture;
+  ue.uCorr.value = simLocal.corr[simLocal.ic].texture;
   simLocal.ie = 1 - simLocal.ie;
   blit(simEspuma, simLocal.esp[simLocal.ie]);
   ue.uBarcoInvPrev.value.copy(simComun.uBarcoInv.value);

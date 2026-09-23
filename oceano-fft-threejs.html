@@ -256,6 +256,7 @@ const P = {
 
   // Rendimiento
   resolucionDinamica: true,
+  simResolucion: 256,  // rejilla de la simulación local de interacción (128 o 256)
   fpsObjetivo: 30,
 };
 
@@ -1587,10 +1588,16 @@ float caladoCasco(vec2 xz, mat4 inv){
 }
 // Profundidad que ocupa la boya (esfera) bajo la superficie media.
 float caladoBoya(vec2 xz, vec4 b){
-  float r2 = b.w * b.w - dot(xz - b.xz, xz - b.xz);
+  // Con la rejilla de 1 m (simResolucion 128) una esfera de 0.6 m cae entre téxeles y
+  // casi no empuja agua: la huella se ensancha a 1.25 téxeles y se rebaja en la misma
+  // proporción de área, así el volumen desalojado (lo que genera las ondas) se conserva.
+  float re = max(b.w, 1.25 * uSimL / uSimN);
+  float k = (b.w * b.w) / (re * re);
+  float r2 = re * re - dot(xz - b.xz, xz - b.xz);
   if (r2 <= 0.0) return 0.0;
   float semi = sqrt(r2);
-  return clamp(min(0.0, b.y + semi) - (b.y - semi), 0.0, 2.0 * semi);
+  float y = b.y * re / b.w;
+  return k * clamp(min(0.0, y + semi) - (y - semi), 0.0, 2.0 * semi);
 }
 vec2 xzTexel(vec2 ij){ return uSimOrigen + (ij + 0.5) * (uSimL / uSimN); }
 `;
@@ -2299,6 +2306,7 @@ uniform vec3  uSombra;       // xy = centro del mapa, z = radio en metros (el ma
 uniform float uLluvia;       // 0..1
 uniform sampler2D uSimQ, uSimQPrev, uSimEsp;   // simulación local: altura y agua aireada
 uniform vec4  uSimZona;      // xy = esquina, z = tamaño (m), w = activa
+uniform float uSimN;         // téxeles por lado de la simulación local
 uniform float uSimMezcla;
 ` + SUB_GLSL + /* glsl */`
 /* ------------------- Interacción con barco y boya -------------------
@@ -2621,7 +2629,7 @@ void main(){
     vec2 e = min(uvs, 1.0 - uvs);
     enZona = smoothstep(0.02, 0.12, min(e.x, e.y));
     if (enZona > 0.0){
-      float tx = 1.0 / 256.0, dx = uSimZona.z / 256.0;
+      float tx = 1.0 / uSimN, dx = uSimZona.z / uSimN;
       float hl = texture2D(uSimQ, uvs - vec2(tx, 0.0)).r, hr = texture2D(uSimQ, uvs + vec2(tx, 0.0)).r;
       float hb = texture2D(uSimQ, uvs - vec2(0.0, tx)).r, ht = texture2D(uSimQ, uvs + vec2(0.0, tx)).r;
       slope += vec2(hr - hl, ht - hb) / (2.0 * dx) * enZona;
@@ -3884,7 +3892,7 @@ const waterUniforms = {
   uObjetos:{value:new THREE.Vector4()}, uReflObj:{value:null}, uReflRes:{value:new THREE.Vector2(1, 1)},
   uBruma:{value:new THREE.Vector4(0, 400, 0, 1900)}, uLluvia:{value:0},
   uSimQ:{value:null}, uSimQPrev:{value:null}, uSimEsp:{value:null}, uSimMezcla:{value:1},
-  uSimZona:{value:new THREE.Vector4(0, 0, 128, 0)},
+  uSimZona:{value:new THREE.Vector4(0, 0, 128, 0)}, uSimN:{value:P.simResolucion},
   uDerivaEspuma:{value:new THREE.Vector2()},
   uFoamSoft:{value:P.suavidadEspuma},
   uFoamOpacity:{value:P.opacidadEspuma},
@@ -4347,7 +4355,13 @@ const _clear = new THREE.Color();
    acumulador: el resultado no depende de los fps (antes, la misma caída de la boya
    daba ondas 50 veces distintas a 50 y a 60 pasos/s). Al pintar se interpola entre los
    dos últimos estados, así las ondas no avanzan a saltos de 30 Hz. */
-const SIM_N = 256, SIM_L = 128, SIM_DT = 1 / 30, SIM_DX = SIM_L / SIM_N, SIM_SALTO = 8;
+/* Resolución de la rejilla (P.simResolucion): 256 (0.5 m por téxel) por defecto, 128 (1 m)
+   en Baja. Medido en la Intel HD 6000: un paso cuesta 3.3-4 ms a 256 y ~2 ms a 128, o
+   sea ~2 ms por fotograma menos; a cambio la ola de proa baja un 40 % (0.164 → 0.096 m a
+   20 m) y los remolinos se debilitan. Por eso Media se queda en 256. La rejilla de la
+   corriente va a la mitad. */
+const SIM_L = 128, SIM_DT = 1 / 30, SIM_SALTO = 8;
+let SIM_N = P.simResolucion, SIM_DX = SIM_L / SIM_N;
 function nuevoSimRT(tipo, formato){
   return new THREE.WebGLRenderTarget(SIM_N, SIM_N, {
     type: tipo, format: formato || THREE.RGBAFormat,
@@ -4393,7 +4407,7 @@ const simFFT = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShade
               uVertical: { value: 0 } } });
 
 // Velocidad de las olas y corriente (fase 3).
-const SIM_NC = 128;
+let SIM_NC = SIM_N / 2;
 function nuevoCorrRT(){
   return new THREE.WebGLRenderTarget(SIM_NC, SIM_NC, {
     type: RT_TYPE, format: THREE.RGFormat,
@@ -4465,6 +4479,31 @@ function fftSim(src, dst){
     blit(simFFT, d);
     s = d.texture; slot = 1 - slot;
   }
+}
+
+// Cambia la resolución de la simulación local: rehace todos sus mapas y la reinicia.
+function rehaceSimLocal(n){
+  if (n === SIM_N) return;
+  SIM_N = n; SIM_DX = SIM_L / SIM_N; SIM_NC = SIM_N / 2;
+  const sc = simLocal;
+  for (const rt of [...sc.q, ...sc.esp, sc.entrada, sc.espectro, sc.salida, ...sc.temps, sc.velOla,
+                    ...sc.corr, sc.rot, sc.div, ...sc.pres]) rt.dispose();
+  sc.q = [nuevoSimRT(RT_TYPE, THREE.RGFormat), nuevoSimRT(RT_TYPE, THREE.RGFormat)];
+  sc.esp = [nuevoSimRT(THREE.HalfFloatType), nuevoSimRT(THREE.HalfFloatType)];
+  sc.entrada = nuevoSimRT(RT_TYPE, THREE.RGFormat); sc.espectro = nuevoSimRT(RT_TYPE, THREE.RGFormat);
+  sc.salida = nuevoSimRT(RT_TYPE, THREE.RGFormat);
+  sc.temps = [nuevoSimRT(RT_TYPE, THREE.RGFormat), nuevoSimRT(RT_TYPE, THREE.RGFormat)];
+  sc.velOla = nuevoSimRT(RT_TYPE, THREE.RGFormat);
+  sc.corr = [nuevoCorrRT(), nuevoCorrRT()]; sc.rot = nuevoCorrRT(); sc.div = nuevoCorrRT();
+  sc.pres = [nuevoCorrRT(), nuevoCorrRT()];
+  sc.iq = 0; sc.ie = 0; sc.ic = 0;
+  simComun.uSimN.value = SIM_N;
+  for (const m of [corrAdv, corrRot, corrConf, corrDiv, corrJacobi, corrProy]) m.uniforms.uNC.value = SIM_NC;
+  simFFT.uniforms.uButterfly.value.dispose();
+  simFFT.uniforms.uButterfly.value = butterflyTexture(SIM_N);
+  simFFT.uniforms.uStages.value = Math.log2(SIM_N); simFFT.uniforms.uN.value = SIM_N;
+  waterUniforms.uSimN.value = SIM_N;
+  sc.iniciada = false;
 }
 
 function limpiaSimLocal(){
@@ -5789,6 +5828,7 @@ gView.close();
 const gRend = gui.addFolder('Rendimiento');
 gRend.add(P, 'resolucionDinamica').name('resolución dinámica');
 gRend.add(P, 'fpsObjetivo', 20, 60, 1).name('fps objetivo');
+gRend.add(P, 'simResolucion', [128, 256]).name('detalle de la interacción').onChange(v => rehaceSimLocal(+v));
 gRend.close();
 
 /* ----------------------------- Ajustes previos -------------------------- */
@@ -5847,12 +5887,12 @@ const PRESETS = {
    configuración de siempre (la de P por defecto). Con resolución dinámica el nivel
    solo fija el techo: si los fps caen, se sigue bajando la escala de píxeles. */
 const CALIDADES = {
-  'Baja':  { resolucion: 128, cascadas: 2, resolucionCielo: 1024,  resolucionDinamica: true,  fpsObjetivo: 30, rayosLuz: 0 },
+  'Baja':  { resolucion: 128, cascadas: 2, resolucionCielo: 1024,  resolucionDinamica: true,  fpsObjetivo: 30, rayosLuz: 0, simResolucion: 128 },
   // Media apunta a 30 fps (antes 50): con 50 la resolución dinámica bajaba hasta el 50 %
   // en equipos modestos y la imagen salía borrosa; con 30 se queda en el 72-85 %.
-  'Media': { resolucion: 256, cascadas: 3, resolucionCielo: 1024, resolucionDinamica: true,  fpsObjetivo: 30, rayosLuz: 1 },
-  'Alta':  { resolucion: 256, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: false, fpsObjetivo: 50, rayosLuz: 1 },
-  'Ultra': { resolucion: 512, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: false, fpsObjetivo: 50, rayosLuz: 1 },
+  'Media': { resolucion: 256, cascadas: 3, resolucionCielo: 1024, resolucionDinamica: true,  fpsObjetivo: 30, rayosLuz: 1, simResolucion: 256 },
+  'Alta':  { resolucion: 256, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: false, fpsObjetivo: 50, rayosLuz: 1, simResolucion: 256 },
+  'Ultra': { resolucion: 512, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: false, fpsObjetivo: 50, rayosLuz: 1, simResolucion: 256 },
 };
 function aplicaCalidad(nombre){
   const c = CALIDADES[nombre];
@@ -5861,6 +5901,7 @@ function aplicaCalidad(nombre){
   Object.assign(P, c);
   if (rehacer) buildSim();
   if (cielo) makeSkyRT(P.resolucionCielo);
+  rehaceSimLocal(P.simResolucion);
   syncUniforms();
   refresh();
 }

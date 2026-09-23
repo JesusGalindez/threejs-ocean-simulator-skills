@@ -218,7 +218,7 @@ const P = {
   rayleigh: 2.2,
   mie: 0.006,
   mieG: 0.82,
-  exposicion: 0.62,
+  exposicion: 0.5,
   noche: 0,            // 0 = sol, 1 = luna (ver ATMOS_GLSL)
 
   // Agua
@@ -298,45 +298,63 @@ vec3 aNoche(vec3 c, float k){
   return mix(c, TINTE_NOCHE * l * k, uNoche);
 }
 
-const vec3  BETA_R = vec3(5.804542996261093e-6, 1.3562911419845635e-5, 3.0265902468824876e-5);
-const vec3  MIE_K  = vec3(1.8399918514433978e14, 2.7798023919660528e14, 4.0790479543861094e14);
-const float RAY_ZENITH = 8.4e3;
-const float MIE_ZENITH = 1.25e3;
-const float SUN_E   = 1000.0;
-const float CUTOFF  = 1.6110731556870734;
-const float STEEP   = 1.5;
+/* Atmósfera física (sustituye al modelo de Preetham). Tierra esférica de 6371 km con
+   60 km de aire; todo en km. Tres componentes:
+   · Rayleigh (moléculas): β = (5.8, 13.6, 33.1)·10⁻³ /km al nivel del mar, escala 8 km.
+   · Mie (aerosoles, bruma): 4·10⁻³ /km con turbidez 4.5, escala 1.2 km, albedo 0.9.
+   · Ozono: solo absorbe, (0.65, 1.88, 0.085)·10⁻³ /km en una capa triangular centrada
+     a 25 km. Es lo que mantiene azul el cielo del crepúsculo: con el sol bajo la luz
+     cruza la capa de canto y pierde el verde y el rojo (bandas de Chappuis).
+   uRayleigh y la turbidez escalan sus componentes (2.2 y 4.5 son la atmósfera estándar;
+   los preajustes usan 2.4-4 en días claros y 8-12 con bruma).
+   Preetham es un ajuste que solo vale con el sol sobre el horizonte y sin ozono: el
+   crepúsculo salía sepia, el ocaso azul de día y no había sombra de la Tierra. */
+const float R_T = 6371.0, R_A = 6431.0;
+const vec3  COEF_O = vec3(0.650e-3, 1.881e-3, 0.085e-3);
+vec3  coefR(){ return vec3(5.802e-3, 13.558e-3, 33.1e-3) * (uRayleigh / 2.2); }
+float coefM(){ return 3.996e-3 * (uTurbidity / 4.5) * (uMie / 0.006); }
 
-float sunIntensity(float z){
-  z = clamp(z, -1.0, 1.0);
-  return SUN_E * max(0.0, 1.0 - exp(-((CUTOFF - acos(z)) / STEEP)));
+/* Función de Chapman (aproximación de Schüler, 2012): espesor relativo de una capa
+   exponencial de escala H a lo largo de un rayo que sale a altura h con coseno c
+   respecto a la vertical local, ya multiplicado por la densidad e^(−h/H). X = R/H.
+   Vale también por debajo del horizonte mientras el rayo no toque el suelo. */
+float chapman(float X, float h, float c){
+  float cc = sqrt(X + h);
+  if (c >= 0.0) return cc / (cc * c + 1.0) * exp(-h);
+  float x0 = sqrt(1.0 - c * c) * (X + h);
+  return 2.0 * sqrt(x0) * exp(X - x0) - cc / (1.0 - cc * c) * exp(-h);
+}
+/* Transmitancia hacia el sol desde la altura h (km), con c = coseno del sol respecto
+   a la vertical local. Si el rayo toca la Tierra el punto está en su sombra; el borde
+   se suaviza lo que mide el disco solar (0.53°), que es lo que dura el paso del
+   terminador. Una nube a 2 km sigue viendo el sol cuando en el mar ya se puso. */
+vec3 transSol(float h, float c){
+  float r = R_T + h;
+  float sHor = -sqrt(max(1.0 - (R_T / r) * (R_T / r), 0.0));
+  float luz = smoothstep(sHor - 0.0046, sHor + 0.0046, c);
+  if (luz <= 0.0) return vec3(0.0);
+  float cc = max(c, sHor);
+  float tR = chapman(R_T / 8.0, h / 8.0, cc) * 8.0;
+  float tM = chapman(R_T / 1.2, h / 1.2, cc) * 1.2;
+  // Ozono: columna de 15 km equivalentes; el camino por la capa (a 25 km) se alarga
+  // como 1/cos del ángulo con que el rayo la cruza, hasta ×11 en el horizonte.
+  float rs = R_T + 25.0;
+  float mO = r < rs ? inversesqrt(max(1.0 - (r / rs) * (r / rs) * (1.0 - cc * cc), 0.0077))
+                    : 1.0 / max(cc, 0.09);
+  float colO = 15.0 * clamp((40.0 - h) / 30.0, 0.0, 1.0);
+  return exp(-(coefR() * tR + (coefM() / 0.9) * tM + COEF_O * colO * mO)) * luz;
 }
 
 /* Luz directa del sol sobre una superficie perpendicular a él, como E/π: en las
    mismas unidades de radiancia que el cielo horneado, así un difuso de albedo ρ
-   vale ρ·(luzSol·N·L + cielo). Hasta ahora las nubes y la espuma se iluminaban
-   con la radiancia del cielo JUNTO al sol, que es la aureola de Mie: con turbidez
-   alta salía más brillante que el propio mediodía y el cielo de temporal era
-   blanco. Aquí la extinción es la de Rayleigh física (coeficiente 1, no el
-   uRayleigh artístico que tiñe el cielo) más Mie por turbidez, sobre la masa de
-   aire del sol. alt = altura del punto en metros: una nube a 2 km ve el sol por
-   encima de la capa densa y más alto sobre su horizonte, que es por lo que las
-   nubes siguen encendidas cuando en el mar ya es casi de noche.
-   LUZ_K fija la razón sol/cielo. Con la raíz del desvanecimiento de Preetham la
-   razón sale ~6 a mediodía y a 11° y ~2 en el ocaso (medido contra el cielo
-   horneado), del orden de la irradiancia directa frente a la difusa de un cielo
-   despejado; con el desvanecimiento lineal el sol bajo salía la mitad de fuerte
-   que el cielo lo pide y el de mediodía saturaba la espuma. */
-const float LUZ_K = 20.0;
+   vale ρ·(luzSol·N·L + cielo). La transmitancia es la misma atmósfera del cielo: el
+   sol enrojece y se apaga al ponerse por las mismas razones que el cielo se tiñe.
+   alt = altura del punto en metros (las nubes siguen encendidas tras la puesta).
+   LUZ_K fija la razón sol/cielo en ~9 a mediodía, la de la irradiancia directa
+   frente a la difusa de un cielo despejado. */
+const float LUZ_K = 8.0;
 vec3 luzSol(vec3 sun, float alt){
-  float el = asin(clamp(sun.y, -1.0, 1.0)) + sqrt(2.0 * alt / 6.371e6);
-  float z  = sin(el);
-  float zen = acos(clamp(z, 0.0, 1.0));
-  float den = cos(zen) + 0.15 * pow(max(93.885 - zen * 180.0 / PI, 1e-3), -1.253);
-  float inv = min(1.0 / max(den, 1e-4), 12.0);
-  vec3 betaM = 0.434 * ((0.2 * uTurbidity) * 1e-17) * MIE_K * uMie;
-  vec3 T = exp(-(BETA_R * RAY_ZENITH * exp(-alt / RAY_ZENITH)
-               + betaM * MIE_ZENITH * exp(-alt / MIE_ZENITH)) * inv);
-  return aNoche(LUZ_K * sqrt(sunIntensity(z) / SUN_E) * T, 0.12);
+  return aNoche(LUZ_K * transSol(max(alt, 0.0) * 0.001, clamp(sun.y, -1.0, 1.0)), 0.12);
 }
 `;
 
@@ -558,55 +576,60 @@ vec3 rayosLuz(vec3 o, vec3 d, float tMax, vec3 E, float fracSol){
 
 const SKY_GLSL = ATMOS_GLSL + /* glsl */`
 uniform float uMieG;
+// El cielo en el cenit, que las nubes usan como luz ambiente. Es el mismo para todo
+// el mapa: se calcula una vez en JS (cenitJS) en vez de integrarlo por téxel.
+uniform vec3  uCieloCenit;
 uniform vec3  uSunDir;
 
 const vec3  SKY_UP = vec3(0.0, 1.0, 0.0);
-float rayleighPhase(float c){ return (3.0/(16.0*PI)) * (1.0 + c*c); }
-float hgPhase(float c, float g){
-  float g2 = g*g;
-  return (1.0/(4.0*PI)) * ((1.0-g2) / pow(max(1.0 - 2.0*g*c + g2, 1e-4), 1.5));
-}
 
-vec3 skyRadiance(vec3 dir, float sunDiskAmount){
+/* Radiancia del cielo en la dirección dir, vista desde el nivel del mar: dispersión
+   simple integrada a lo largo del rayo (16 pasos, más densos cerca del suelo) con la
+   transmitancia hacia el sol en cada punto, y un término de dispersión múltiple
+   aproximado (isótropo, con la luz de un sol algo más alto, que es de donde viene la
+   luz que ya rebotó) que rellena el horizonte y el crepúsculo. Solo se evalúa al
+   hornear el mapa del cielo, no por píxel. */
+const float CIELO_K = 50.0;    // escala a las unidades del mapa (calibrada con el Preetham anterior a 11°)
+const float CIELO_MS = 0.1;    // peso de la dispersión múltiple
+vec3 skyRadiance(vec3 dir){
   vec3 sun = normalize(uSunDir);
-  float sunE    = sunIntensity(dot(sun, SKY_UP));
+  float r0 = R_T + 0.01;
+  float dy = max(dir.y, 0.0);
+  float b = r0 * dy;
+  float tMax = -b + sqrt(b * b - r0 * r0 + R_A * R_A);
+  vec3 bR = coefR();
+  float bMs = coefM(), bMe = bMs / 0.9;
+  float cth = dot(dir, sun), g = uMieG;
+  float pR = 3.0 / (16.0 * PI) * (1.0 + cth * cth);
+  float pM = (1.0 - g * g) / (4.0 * PI * pow(max(1.0 + g * g - 2.0 * g * cth, 1e-4), 1.5));
+  vec3 d = normalize(vec3(dir.x, dy, dir.z));
+  vec3 L = vec3(0.0), tau = vec3(0.0);
+  for (int i = 0; i < 16; i++){
+    float u0 = float(i) / 16.0, u1 = float(i + 1) / 16.0;
+    float t = tMax * (u0 + u1) * (u0 + u1) * 0.25, dt = tMax * (u1 * u1 - u0 * u0);
+    vec3 p = vec3(0.0, r0, 0.0) + d * t;
+    float r = length(p), h = r - R_T;
+    float cs = dot(p / r, sun);
+    float dR = exp(-h / 8.0), dM = exp(-h / 1.2), dO = max(0.0, 1.0 - abs(h - 25.0) / 15.0);
+    vec3 ext = bR * dR + bMe * dM + COEF_O * dO;
+    tau += ext * (dt * 0.5);
+    vec3 Ts = transSol(h, cs);
+    // Luz ya dispersada que llega al punto: la de un sol algo más alto (blanca, viene
+    // de todo el cielo iluminado), que se apaga cuando el punto entra en la sombra de
+    // la Tierra. Con el sol +4.6° fijo aportaba luz cálida en pleno crepúsculo y el
+    // cielo sobre la franja roja salía marrón en vez de azul violáceo.
+    vec3 Tms = transSol(h, max(cs, 0.0) + 0.2) * smoothstep(-0.15, 0.02, cs);
+    vec3 sc = (bR * dR * pR + bMs * dM * pM) * Ts
+            + (bR * dR + bMs * dM) * (0.5 * Ts + 0.5 * Tms) * (CIELO_MS / (4.0 * PI));
+    L += exp(-tau) * sc * dt;
+    tau += ext * (dt * 0.5);
+  }
+  vec3 t = L * CIELO_K + vec3(0.0, 0.0003, 0.00075);
+  // La compresión de luminancia que ya llevaba el cielo (más fuerte con el sol alto):
+  // con ella se calibraron las exposiciones de todos los preajustes.
   float sunfade = smoothstep(-0.06, 0.30, sun.y);
-
-  float rc = max(uRayleigh - (1.0 - sunfade), 0.02);
-  vec3 betaR = BETA_R * rc;
-  vec3 betaM = 0.434 * ((0.2 * uTurbidity) * 1e-17) * MIE_K * uMie;
-
-  float zenith = acos(max(0.0, dot(SKY_UP, dir)));
-  float denom  = cos(zenith) + 0.15 * pow(93.885 - (zenith * 180.0 / PI), -1.253);
-  // La masa de aire de tierra plana diverge al horizonte y deja el scattering
-  // totalmente extinguido en todos los canales: el horizonte sale blanco por
-  // construcción. Se acota la profundidad óptica (aproximación habitual que
-  // ignora curvatura y refracción); solo afecta a elevaciones bajas.
-  float inv    = min(1.0 / max(denom, 1e-4), 12.0);
-  vec3  Fex    = exp(-(betaR * RAY_ZENITH * inv + betaM * MIE_ZENITH * inv));
-
-  float cosT = dot(dir, sun);
-  vec3 bRT = betaR * rayleighPhase(cosT * 0.5 + 0.5);
-  vec3 bMT = betaM * hgPhase(cosT, uMieG);
-  vec3 sumB = max(betaR + betaM, vec3(1e-12));
-
-  vec3 Lin = pow(sunE * ((bRT + bMT) / sumB) * (1.0 - Fex), vec3(1.5));
-  Lin *= mix(vec3(1.0),
-             pow(sunE * ((bRT + bMT) / sumB) * Fex, vec3(0.5)),
-             clamp(pow(1.0 - dot(SKY_UP, sun), 5.0), 0.0, 1.0));
-
-  vec3 L0 = vec3(0.1) * Fex;
-  L0 += (sunE * 19000.0 * Fex) * smoothstep(0.99995, 0.99997, cosT) * sunDiskAmount;
-
-  vec3 tex = (Lin + L0) * 0.04 + vec3(0.0, 0.0003, 0.00075);
-  // La compresión con sol alto se aplica solo a la luminancia: elevar cada canal
-  // por separado lavaba el matiz hacia el blanco (era el horizonte lechoso).
-  vec3 t = max(tex, vec3(0.0));
   float lum = dot(t, vec3(0.299, 0.587, 0.114));
   float lc = pow(lum, 1.0 / (1.2 + 1.2 * sunfade));
-  // De noche el cielo de luna es más oscuro respecto a su luz que el de día (la luna
-  // no ilumina la atmósfera tanto como el disco la ve), más un fondo de luz del cielo
-  // nocturno (airglow y estrellas sin resolver) que no depende de la luna.
   return aNoche(t * (lc / max(lum, 1e-4)), 0.012) + vec3(0.0004, 0.0006, 0.0012) * uNoche;
 }
 
@@ -700,7 +723,7 @@ float fasesHG(float c, float g){
 /* Cielo completo: fondo atmosférico + cirros + cúmulos volumétricos.
    rgb = radiancia, a = transmitancia hacia esa dirección (ocluye el disco solar). */
 vec4 skyFull(vec3 dir){
-  vec3 base = skyRadiance(dir, 0.0);
+  vec3 base = skyRadiance(dir);
   if (uCloudCover <= 0.001 && uCirrus <= 0.001) return vec4(base, 1.0);
   vec3 sun = normalize(uSunDir);
   float mu = max(dir.y, 0.0);
@@ -716,7 +739,7 @@ vec4 skyFull(vec3 dir){
     ai = smoothstep(0.50, 0.86, fbm3(q)) * uCirrus;
     ai = mix(ai, uCirrus * 0.5, smoothstep(0.05, 0.0, mu));   // lejos, su media
     vec3 luzC = luzSol(sun, uCloudHeight * 2.6);
-    fondo = mix(base, luzC * 0.3 + skyRadiance(SKY_UP, 0.0) * 0.45, ai * 0.75);
+    fondo = mix(base, luzC * 0.3 + uCieloCenit * 0.45, ai * 0.75);
   }
   if (uCloudCover <= 0.001) return vec4(fondo, 1.0 - ai * 0.5);
 
@@ -729,7 +752,7 @@ vec4 skyFull(vec3 dir){
   float jit = fract(hash12(dir.xz * 4096.0 + dir.y * 977.0) + uSemillaCielo * 0.618034);
 
   vec3 sol = luzSol(sun, h0 + grosor * 0.5);
-  vec3 amb = skyRadiance(SKY_UP, 0.0);
+  vec3 amb = uCieloCenit;
   float c = dot(dir, sun);
   float fase = PI * mix(fasesHG(c, 0.65), fasesHG(c, -0.20), 0.30);
   float dens = SIGMA_NUBE * uCloudDensity;
@@ -2339,7 +2362,13 @@ void main(){
   float Gv  = NoV / (NoV * (1.0 - kv) + kv);
   float Gl  = NoL / (max(NoL, 1e-3) * (1.0 - kv) + kv);
   float spec = min(D * Gv * Gl * 0.25 / NoV, 80.0);
-  vec3 sunSpec = uSunCol * spec * uSpecular * F * sunT;
+  // El destello lleva la luz del sol que atraviesa la atmósfera (luzSol normalizada a
+  // su valor fuera del aire): se tiñe de naranja y se apaga al ponerse. Antes era un
+  // color fijo y el reflejo seguía blanco y a pleno brillo con el sol en el horizonte,
+  // incluso por debajo. De noche se descuenta el oscurecimiento de la luna, que es de
+  // todo el cielo: su reflejo sigue siendo lo más brillante del mar.
+  vec3 transDest = luzSol(L, 0.0) / (LUZ_K * mix(1.0, 0.12, uNoche));
+  vec3 sunSpec = uSunCol * transDest * spec * uSpecular * F * sunT;
 
   // Dispersión subsuperficial: las crestas se encienden a contraluz
   float hAbove = max(0.0, vDisp.y);
@@ -2381,10 +2410,14 @@ void main(){
   // las lagunas; con fondo hondo Tv se anula y queda el color de mar abierto.
 #ifdef FONDO
   if (!bajo){
-    float s = (vWorld.y + uSub.x) / max(-refr.y, 0.2);
+    // Profundidad medida desde el agua local, no desde y = 0: la malla baja con la
+    // curvatura de la Tierra (17 m a 15 km) y con 14 m de fondo el recorrido salía
+    // negativo, exp(+c·s) desbordaba a infinito y el bloom lo extendía a toda la
+    // pantalla: el Caribe se veía negro. Más allá de 2 km el fondo ya no se ve.
+    float s = max(vWorld.y + vDist * vDist / (2.0 * 6.371e6) + uSub.x, 0.0) / max(-refr.y, 0.2);
     vec3 pb = vWorld + refr * s;
     pb.y = -uSub.x;
-    vec3 Tv = exp(-atenAgua() * s);
+    vec3 Tv = exp(-atenAgua() * s) * (1.0 - smoothstep(800.0, 2000.0, vDist));
     float fsF; vec3 EF = luzBaja(fsF);
     body = body * (1.0 - Tv) + radianciaFondo(pb, vDist + s, EF, fsF, sunT) * Tv;
   }
@@ -2662,8 +2695,17 @@ void main(){
   float c = dot(d, normalize(uSunDir));
   float disk = smoothstep(SUN_COS, SUN_COS + 0.00003, c);
   float halo = smoothstep(0.99965, 1.0, c) * 0.12;
-  // De noche el disco es la luna: blanca y de brillo propio, no el del cielo de al lado.
-  vec3 colDisco = mix(atSun.rgb * uSunDiskGain, vec3(0.9, 0.95, 1.0) * 6.0, uNoche);
+  // Color y brillo del disco: la luz del sol que atraviesa la atmósfera hasta aquí
+  // (blanco a mediodía, naranja y rojo al ponerse, nada bajo el horizonte), con el
+  // oscurecimiento del limbo (I = 1 − 0.6·(1 − μ)): el borde del sol es más oscuro y
+  // más rojo que el centro. Antes era el color del cielo junto al sol, que en el ocaso
+  // daba un disco blanco amarillento.
+  float r2 = clamp((1.0 - c) / (1.0 - SUN_COS), 0.0, 1.0);
+  float limbo = 1.0 - 0.6 * (1.0 - sqrt(1.0 - r2));
+  vec3 solDisco = luzSol(normalize(uSunDir), cameraPosition.y) * (uSunDiskGain * 0.5)
+                * vec3(limbo, pow(limbo, 1.15), pow(limbo, 1.35));
+  // De noche el disco es la luna: blanca y de brillo propio.
+  vec3 colDisco = mix(solDisco, vec3(0.9, 0.95, 1.0) * 6.0, uNoche);
   col += colDisco * (disk + halo) * atSun.a;
 
   // Estrellas: una por celda de una rejilla sobre la esfera, solo en las celdas que
@@ -3164,6 +3206,7 @@ const skyPhys = {
   uMie:         { value: P.mie },
   uMieG:        { value: P.mieG },
   uNoche:       uNocheRef,
+  uCieloCenit:  { value: new THREE.Vector3() },   // skyRadiance(SKY_UP), de cenitJS
   uSunDir:      uSunRef,
   uCloudCover:  { value: P.nubesCobertura },
   uCloudDensity:{ value: P.nubesDensidad },
@@ -4895,6 +4938,80 @@ function applyBands(){
   hsDirty = true;
 }
 
+/* Réplica en JS de transSol (ATMOS_GLSL) para las luces de three: misma atmósfera,
+   mismas constantes. h en km, c = coseno del sol respecto a la vertical. */
+const _colT = new THREE.Color();
+function transSolJS(h, c){
+  const RT = 6371, r = RT + h, sHor = -Math.sqrt(Math.max(1 - (RT / r) ** 2, 0));
+  const luz = sstepJS(sHor - 0.0046, sHor + 0.0046, c);
+  if (luz <= 0) return [0, 0, 0];
+  const cc = Math.max(c, sHor);
+  const chap = (X, hh, co) => { const q = Math.sqrt(X + hh);
+    if (co >= 0) return q / (q * co + 1) * Math.exp(-hh);
+    const x0 = Math.sqrt(1 - co * co) * (X + hh);
+    return 2 * Math.sqrt(x0) * Math.exp(X - x0) - q / (1 - q * co) * Math.exp(-hh); };
+  const tR = chap(RT / 8, h / 8, cc) * 8, tM = chap(RT / 1.2, h / 1.2, cc) * 1.2;
+  const rs = RT + 25, mO = r < rs ? 1 / Math.sqrt(Math.max(1 - (r / rs) ** 2 * (1 - cc * cc), 0.0077)) : 1 / Math.max(cc, 0.09);
+  const colO = 15 * Math.min(Math.max((40 - h) / 30, 0), 1);
+  const kR = P.rayleigh / 2.2, kM = 3.996e-3 * (P.turbidez / 4.5) * (P.mie / 0.006) / 0.9;
+  return [5.802e-3, 13.558e-3, 33.1e-3].map((b, i) =>
+    Math.exp(-(b * kR * tR + kM * tM + [0.650e-3, 1.881e-3, 0.085e-3][i] * colO * mO)) * luz);
+}
+
+/* Luminancia del cenit horneado (réplica de skyRadiance en JS, solo hacia arriba) para
+   la adaptación del ojo a la penumbra. */
+function cenitJS(senoSol){
+  const tMax = 6431 - 6371.01;
+  const kR = P.rayleigh / 2.2, bR = [5.802e-3, 13.558e-3, 33.1e-3].map(b => b * kR);
+  const bMs = 3.996e-3 * (P.turbidez / 4.5) * (P.mie / 0.006), bMe = bMs / 0.9;
+  const cth = senoSol, g = P.mieG;
+  const pR = 3 / (16 * PI) * (1 + cth * cth);
+  const pM = (1 - g * g) / (4 * PI * Math.pow(Math.max(1 + g * g - 2 * g * cth, 1e-4), 1.5));
+  const L = [0, 0, 0], tau = [0, 0, 0];
+  for (let i = 0; i < 16; i++){
+    const u0 = i / 16, u1 = (i + 1) / 16;
+    const t = tMax * (u0 + u1) * (u0 + u1) * 0.25, dt = tMax * (u1 * u1 - u0 * u0);
+    const h = t + 0.01;
+    const cs = senoSol;   // hacia el cenit la vertical local no cambia
+    const dR = Math.exp(-h / 8), dM = Math.exp(-h / 1.2), dO = Math.max(0, 1 - Math.abs(h - 25) / 15);
+    const Ts = transSolJS(h, cs), Tms = transSolJS(h, Math.max(cs, 0) + 0.2).map(v => v * sstepJS(-0.15, 0.02, cs));
+    for (let k = 0; k < 3; k++){
+      const ext = bR[k] * dR + bMe * dM + [0.650e-3, 1.881e-3, 0.085e-3][k] * dO;
+      tau[k] += ext * dt * 0.5;
+      const sc = (bR[k] * dR * pR + bMs * dM * pM) * Ts[k]
+               + (bR[k] * dR + bMs * dM) * (0.5 * Ts[k] + 0.5 * Tms[k]) * (0.1 / (4 * PI));
+      L[k] += Math.exp(-tau[k]) * sc * dt;
+      tau[k] += ext * dt * 0.5;
+    }
+  }
+  const tt = [L[0] * 50, L[1] * 50 + 0.0003, L[2] * 50 + 0.00075];
+  const sunfade = sstepJS(-0.06, 0.30, senoSol);
+  const lum = 0.299 * tt[0] + 0.587 * tt[1] + 0.114 * tt[2];
+  const lc = Math.pow(lum, 1 / (1.2 + 1.2 * sunfade)), k = lc / Math.max(lum, 1e-4);
+  // aNoche(c, 0.012) + fondo nocturno, como en skyRadiance.
+  const c = tt.map(v => v * k), lN = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+  return [0.50, 0.62, 1.0].map((tn, i) =>
+    c[i] + (tn * lN * 0.012 - c[i]) * P.noche + [0.0004, 0.0006, 0.0012][i] * P.noche);
+}
+const lumJS = c => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+/* Adaptación a la penumbra. En el crepúsculo el cielo pierde luz ~10× por grado y
+   una exposición fija lo mete en el pie de la curva de tonos, donde el color se lava
+   a gris: la hora azul salía marrón grisácea aunque el cielo horneado es azul. El ojo
+   (y la cámara) se adaptan: la exposición sube con la raíz de lo que cae la luz del
+   cenit respecto a la del sol a 1° sobre el horizonte, hasta ×6. Con el sol más alto
+   no cambia nada, así los preajustes de día conservan su calibración. De noche la
+   exposición la pone el preajuste. Se acerca al objetivo en ~2 s. */
+const adaptacion = { objetivo: 1, actual: 1, firma: '' };
+function objetivoAdaptacion(){
+  const firma = [P.elevacionSol, P.turbidez, P.rayleigh, P.mie, P.mieG].join(',');
+  if (firma !== adaptacion.firma){
+    adaptacion.firma = firma;
+    const z = lumJS(cenitJS(Math.sin(P.elevacionSol * PI / 180))), z1 = lumJS(cenitJS(Math.sin(PI / 180)));
+    adaptacion.objetivo = Math.min(Math.max(Math.sqrt(z1 / Math.max(z, 1e-6)), 1), 6);
+  }
+  return 1 + (adaptacion.objetivo - 1) * (1 - P.noche);
+}
+
 function updateSun(){
   const phi = (90 - P.elevacionSol) * PI / 180;
   const theta = P.azimutSol * PI / 180;
@@ -4979,7 +5096,7 @@ function syncUniforms(){
   bloomPass.threshold = P.bloomUmbral / Math.max(P.exposicion, 0.02);
   bloomPass.enabled   = P.bloom > 0.001;
 
-  renderer.toneMappingExposure = P.exposicion;
+  renderer.toneMappingExposure = P.exposicion * adaptacion.actual;
   waterMat.wireframe = P.malla;
   controls.autoRotate = P.autoRotar;
 }
@@ -5132,7 +5249,7 @@ const PRESETS = {
                          nubesCobertura:0.22, nubesDensidad:0.8, nubesCirros:0.45, nubesEscala:1.4,
                          bloom:0.50, bloomUmbral:5.4, discoSolar:22 },
   'Brisa de tarde':    { nubesAltura:1900, nubesVelocidad:1.0, nubesEspesor:1100, rachas:0.7, velocidadViento:12, alineacion:4, escalaAltura:1.0, choppiness:1.3, corteEspuma:1.0, espumaDetalle:0.30,
-                         elevacionSol:11, turbidez:4, rugosidad:0.075, exposicion:0.62, colorProfundo:'#04202c',
+                         elevacionSol:11, turbidez:4, rugosidad:0.075, exposicion:0.5, colorProfundo:'#04202c',
                          tipoAgua:'II', profundidadOptica:8,
                          swellAltura:1.2, swellPeriodo:13, swellDispersion:34,
                          nubesCobertura:0.42, nubesDensidad:1.0, nubesCirros:0.30, nubesEscala:1.0,
@@ -5145,7 +5262,7 @@ const PRESETS = {
                          bloom:0.50, bloomUmbral:5.6, discoSolar:20 },
   'Temporal':          { lluvia:0.55, nubesEspesor:2600, rachas:0.3, velocidadViento:26, alineacion:2.2, escalaAltura:1.05, choppiness:1.75, corteEspuma:1.0,
                          ganancia:1.7, disipacion:0.22, espumaDetalle:0.45, elevacionSol:7, turbidez:12,
-                         rayleigh:1.2, rugosidad:0.15, exposicion:0.80,
+                         rayleigh:1.2, rugosidad:0.15, exposicion:0.62,
                          colorProfundo:'#132630', colorDispersion:'#2c6b6a',
                           ruptura: 0.5,
                           rocio: 0.6,
@@ -5155,13 +5272,13 @@ const PRESETS = {
                          nubesAltura:1500, nubesVelocidad:3.0, bloom:0.40, bloomUmbral:6.0, discoSolar:8 },
   'Atardecer':         { nubesVelocidad:1.0, nubesEspesor:900, rachas:0.8, velocidadViento:10, alineacion:5, escalaAltura:1.0, choppiness:1.2, corteEspuma:1.0, espumaDetalle:0.22,
                          elevacionSol:1.2, azimutSol:250, turbidez:8, rayleigh:2.0, mie:0.012,
-                         exposicion:0.75, rugosidad:0.06, colorProfundo:'#08161f', colorSol:'#ffcf9a',
+                         exposicion:0.5, rugosidad:0.06, colorProfundo:'#08161f', colorSol:'#ffcf9a',
                          tipoAgua:'II', profundidadOptica:8,
                          swellAltura:1.6, swellPeriodo:14, swellDispersion:40,
                          nubesCobertura:0.50, nubesDensidad:1.0, nubesCirros:0.6, nubesEscala:1.6,
                          nubesAltura:2600, bloom:0.80, bloomUmbral:5.0, discoSolar:34 },
   'Noche de luna':     { noche:1, nubesVelocidad:1.0, nubesEspesor:800, rachas:0.6, velocidadViento:9, alineacion:4, escalaAltura:0.9, choppiness:1.1, corteEspuma:1.0, espumaDetalle:0.2,
-                         elevacionSol:24, azimutSol:200, turbidez:2.2, exposicion:1.1, colorProfundo:'#02060c', colorDispersion:'#0c2c3c', colorSol:'#dfe8ff',
+                         elevacionSol:24, azimutSol:200, turbidez:2.2, exposicion:1.4, colorProfundo:'#02060c', colorDispersion:'#0c2c3c', colorSol:'#dfe8ff',
                          tipoAgua:'IA', profundidadOptica:9, rugosidad:0.06,
                          swellAltura:1.0, swellPeriodo:13, swellDispersion:40,
                          nubesCobertura:0.14, nubesDensidad:0.9, nubesCirros:0.1, nubesEscala:1.2,
@@ -5254,6 +5371,7 @@ function frame(){
   requestAnimationFrame(frame);
   const dt = Math.min(clock.getDelta(), 0.08);
 
+  adaptacion.actual += (objetivoAdaptacion() - adaptacion.actual) * Math.min(1, dt * 0.5);
   syncUniforms();
   if (hsDirty){ estimateHs(); hsDirty = false; }
   const regeneroEspectro = sim.cascades.some(cc => cc.dirty);
@@ -5379,10 +5497,20 @@ function frame(){
   waterUniforms.uDerivaEspuma.value.set(-Math.cos(cr) * espumaT, -Math.sin(cr) * espumaT);
 
   uNocheRef.value = P.noche;
+  if (adaptacion.firmaCenit !== adaptacion.firma + ',' + P.noche){
+    adaptacion.firmaCenit = adaptacion.firma + ',' + P.noche;
+    skyPhys.uCieloCenit.value.set(...cenitJS(Math.sin(P.elevacionSol * PI / 180)));
+  }
   // Las luces de three (barco y boya) bajan con la noche como la luz de los shaders.
   const fN = 1 - 0.92 * P.noche;
   hemiFlot.intensity = reflHemi.intensity = 0.9 * fN;
-  solFlot.intensity = reflSol.intensity = 1.6 * fN;
+  // El sol que ilumina barco y boya: misma transmitancia que la de los shaders
+  // (transSolJS), en color e intensidad, normalizada a la de mediodía.
+  const Ts = transSolJS(0, sunDir.y);
+  const lT = 0.299 * Ts[0] + 0.587 * Ts[1] + 0.114 * Ts[2];
+  solFlot.color.set(P.colorSol).multiply(_colT.setRGB(Ts[0] / Math.max(lT, 1e-4), Ts[1] / Math.max(lT, 1e-4), Ts[2] / Math.max(lT, 1e-4)));
+  reflSol.color.copy(solFlot.color);
+  solFlot.intensity = reflSol.intensity = 1.6 * fN * Math.min(lT / 0.93, 1.1);
   const sig = [P.turbidez, P.rayleigh, P.mie, P.mieG, P.elevacionSol, P.azimutSol,
                P.nubesCobertura, P.nubesDensidad, P.nubesAltura, P.nubesEscala,
                P.nubesCirros, P.nubesEspesor, P.noche].join(',');
@@ -5403,6 +5531,11 @@ function frame(){
     // Horneado entero en los dos mapas, sin historia: nada de estela del cielo anterior.
     skySig = sig;
     bu.uMezclaCielo.value = 1;
+    // Sin historia de verdad: uHistCielo seguía apuntando a skyRT, el mismo mapa que se
+    // escribe. Ese bucle de realimentación hace que el navegador descarte el dibujo, y
+    // el cielo nuevo aparecía por las bandas al 20 % por ciclo: tras cambiar el sol se
+    // quedaba en el 89 % de su brillo (medido: cenit 0.165 frente a 0.185).
+    bu.uHistCielo.value = null;
     blit(skyBakeMat, skyRT);
     blit(skyBakeMat, skyRTTrabajo);
     bandaCielo = 0; cicloCielo = 0;

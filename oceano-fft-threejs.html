@@ -6062,7 +6062,9 @@ const radioDerrota = () => (tipoBarco && (tipoBarco.velas || P.pilotar)) ? 0 : R
 // distancia de muestreo a proa y popa, `dLat` a los costados; userData.escora se
 // suma al balanceo (escora del velero por el viento); userData.alza y trimado son el
 // asiento de planeo (casco más alto y proa arriba).
-function posaFlotador(obj, x, z, hx, hz, d, dt, dLat = d){
+// Con `din` (el barco), altura, cabeceo y balanceo son osciladores amortiguados empujados
+// por el agua en vez de seguirla con un retraso fijo (ver dinamicaBarco).
+function posaFlotador(obj, x, z, hx, hz, d, dt, dLat = d, din = null){
   // Olas locales (simulación de interacción) leídas de la GPU con un fotograma de
   // retraso, en puntos fuera del objeto: centro, proa, popa, estribor, babor.
   const hl = (P.interaccion && obj.userData.hLocal) || [0, 0, 0, 0, 0];
@@ -6081,15 +6083,60 @@ function posaFlotador(obj, x, z, hx, hz, d, dt, dLat = d){
     u.agit = (u.agit || 0) + (a - (u.agit || 0)) * Math.min(1, dt * 3);
   }
   u.hPrev = hC;
-  obj.position.set(x, obj.position.y + (hC + (u.alza || 0) - obj.position.y) * k, z);
   const cabeceo = Math.max(-0.6, Math.min(0.6, Math.atan2(hA - hF, 2 * d)));
   // rotation.z > 0 hunde el costado −x (estribor): el casco sigue la superficie, así
   // que con el agua más alta en estribor el ángulo es negativo. (Antes el signo iba al
   // revés y el barco se tumbaba hacia la ola.)
   const balanceo = Math.max(-0.6, Math.min(0.6, Math.atan2(hB - hE, 2 * dLat)));
   obj.rotation.y = Math.atan2(hx, hz);
-  obj.rotation.x += (cabeceo + (u.trimado || 0) - obj.rotation.x) * k;
-  obj.rotation.z += (balanceo + (u.escora || 0) - obj.rotation.z) * k;
+  const objetivo = [hC + (u.alza || 0), cabeceo + (u.trimado || 0), balanceo + (u.escora || 0)];
+  if (!din || !(dt > 0)){
+    obj.position.set(x, obj.position.y + (objetivo[0] - obj.position.y) * k, z);
+    obj.rotation.x += (objetivo[1] - obj.rotation.x) * k;
+    obj.rotation.z += (objetivo[2] - obj.rotation.z) * k;
+    return;
+  }
+  // Oscilador por grado de libertad: x'' = ω²(objetivo − x) − 2ζω(x' − ½·objetivo'). La
+  // amortiguación va contra el movimiento relativo al agua, con la mitad de su velocidad
+  // (Tidewater usa 0.6): frenar el absoluto dejaba al barco quieto mientras la ola subía,
+  // y con la velocidad entera, a 30 kn cruzando olas, cada cresta era un tirón. El
+  // objetivo se suaviza 0.12 s antes de derivarlo: la lectura de la GPU llega a escalones
+  // (~15 Hz) y cada escalón era otro tirón.
+  const est = u.din || (u.din = { x: [obj.position.y, obj.rotation.x, obj.rotation.z], v: [0, 0, 0],
+                                   obj: objetivo.slice(), dObj: [0, 0, 0] });
+  const a = 1 - Math.exp(-dt / 0.12);
+  for (let i = 0; i < 3; i++){
+    const nuevo = est.obj[i] + (objetivo[i] - est.obj[i]) * a;
+    const tope = i === 0 ? 3 : 1;                        // m/s en arfada, rad/s en ángulos
+    const dObj = 0.5 * Math.max(-tope, Math.min(tope, (nuevo - est.obj[i]) / dt));
+    est.dObj[i] = dObj; est.obj[i] = nuevo;
+  }
+  const pasos = Math.ceil(dt / 0.02), h = dt / pasos;
+  for (let n = 0; n < pasos; n++) for (let i = 0; i < 3; i++){
+    const w = din.w[i], zeta = din.z[i];
+    const acel = w * w * (est.obj[i] - est.x[i]) - 2 * zeta * w * (est.v[i] - est.dObj[i]);
+    est.v[i] += acel * h;
+    est.x[i] += est.v[i] * h;
+  }
+  est.x[1] = Math.max(-0.6, Math.min(0.6, est.x[1]));
+  est.x[2] = Math.max(-0.6, Math.min(0.6, est.x[2]));
+  obj.position.set(x, est.x[0], z);
+  obj.rotation.x = est.x[1];
+  obj.rotation.z = est.x[2];
+}
+/* Dinámica del barco: periodos propios según la eslora (yate de 12 m de flotación:
+   ~2.8 s de arfada y cabeceo, ~3.8 s de balanceo; lancha ~1.9 y 2.6 s) y amortiguación
+   fuerte en arfada y cabeceo, menor en balanceo (un casco sigue balanceándose unos
+   ciclos tras una ola) y mayor con velocidad (la sustentación del casco lo frena). Con
+   eso el barco pesa: filtra la mar corta y responde con inercia a la larga. */
+function dinamicaBarco(tipo, vel){
+  const r = Math.sqrt(tipo.eslora);
+  const w = [2 * PI / (0.8 * r), 2 * PI / (0.8 * r), 2 * PI / (1.1 * r)];
+  // Balanceo 0.3: un casco de motor con pantoque duro y redanes amortigua bastante más
+  // que uno redondo (con 0.1 entraba en resonancia con la Brisa: 12° RMS parado). En
+  // marcha la sustentación del casco frena arfada y cabeceo (sin eso, a 30 kn en Brisa
+  // la arfada resonaba al cruzar las olas: 1.2 m RMS, más que el propio agua).
+  return { w, z: [Math.min(1.1, 0.5 + 0.04 * vel), Math.min(1.0, 0.45 + 0.035 * vel), Math.min(0.6, 0.3 + 0.02 * vel)] };
 }
 
 /* Velero: velocidad por el viento verdadero (polar sencilla), viento aparente,
@@ -6271,7 +6318,8 @@ function actualizaBarco(dt){
   if (tipo.modelo.userData.actualiza) tipo.modelo.userData.actualiza(performance.now() / 1000);
   // El casco apunta con el abatimiento; la derrota (y la estela) siguen el círculo.
   const c = Math.cos(giro), s = Math.sin(giro);
-  posaFlotador(barco, e.x, e.z, e.dx * c + e.dz * s, -e.dx * s + e.dz * c, tipo.dFlot, dt, tipo.dLat);
+  posaFlotador(barco, e.x, e.z, e.dx * c + e.dz * s, -e.dx * s + e.dz * c, tipo.dFlot, dt, tipo.dLat,
+               dinamicaBarco(tipo, e.vel));
   if (tipo.tramos){ barco.updateMatrixWorld(true); actualizaTramos(tipo, dt); }
   if (tipo.velas){
     const t = performance.now() / 1000;
@@ -6288,7 +6336,7 @@ function ponBarco(nombre){
   if (!tipo.modelo) preparaTipo(tipo);
   tipoBarco = tipo;
   barco.clear(); barco.add(tipo.modelo);
-  barco.userData.hPrev = undefined; barco.userData.escora = 0;
+  barco.userData.hPrev = undefined; barco.userData.escora = 0; barco.userData.din = undefined;
   barco.rotation.set(0, barco.rotation.y, 0);
   horneaCasco(tipo.forma);
   simComun.uHelice.value = tipo.helice;

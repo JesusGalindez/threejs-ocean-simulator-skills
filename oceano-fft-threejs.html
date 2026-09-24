@@ -5449,9 +5449,9 @@ function actualizaTramos(tipo, dt){
    costado (la lámina corre hacia popa pegada a él), hacia fuera 0.8·r + 0.4 y hacia
    arriba 0.55·r de marcha o 1.15·r de impacto (r = respuesta), ±30 % al azar; un
    pantocazo lanza más, más alto y más abierto. Nace donde el agua corta el costado,
-   subida por el remanso del agua contra la cara (vn²/2g). Cada partícula es un grumo
-   de rocío de 4.5-13.5 cm (a 20-40 m las gotas reales quedan bajo el píxel), y cae
-   hasta el agua de donde salió. Tope por fotograma para no vaciar el depósito. */
+   subida por el remanso del agua contra la cara (vn²/2g). Las gotas son GRUMO (se
+   agrandan con la distancia, ver TIPO_GOTA) y la mezcla de tipos es la de F3; todo cae
+   hasta el agua de donde salió (la bruma la roza). Tope por fotograma para no vaciar el depósito. */
 const ROCIO_POR_DEMANDA = 80, ROCIO_MAX_FOTOGRAMA = 120;
 const _pR = new THREE.Vector3(), _nR = new THREE.Vector3();
 function emiteRocioProa(tipo, dt){
@@ -5511,7 +5511,7 @@ function emiteRocioProa(tipo, dt){
       const esc = tipoG === BRUMA ? 0.6 : 1;
       const y0 = yAgua + sube * (0.6 + 0.4 * Math.random());
       if (tipoG === GOTA)
-        lanzaGota(_pR.x, y0, _pR.z, vx + a(), arriba + a(), vz + a(), 3 * (0.015 + 0.03 * Math.random()), yAgua - 0.05);
+        lanzaGota(_pR.x, y0, _pR.z, vx + a(), arriba + a(), vz + a(), 0.015 + 0.03 * Math.random(), yAgua - 0.05, GRUMO);
       else if (tipoG === LAMINA)
         lanzaGota(_pR.x, y0, _pR.z, vx + a(), arriba + a(), vz + a(), (0.5 + 0.05 * r) * (0.7 + 0.6 * Math.random()), yAgua - 0.05, LAMINA, 0.45);
       else if (tipoG === BLANCA)
@@ -6436,14 +6436,17 @@ const gotas = { pos: new Float32Array(GOTAS_N * 3), vel: new Float32Array(GOTAS_
      BLANCA — agua blanca de los impactos: grumo de gotas que dispersa luz por todos lados.
      BRUMA  — gotas finas que sigue el aire: casi sin gravedad, el viento aparente la lleva
               hacia popa por encima del barco; no muere al tocar el agua, se desvanece.
+     GRUMO  — la gota del rocío por contacto: física de GOTA, pero a lo lejos se dibuja como
+              un racimo (hasta ×3 entre 6 y 20 m; las gotas reales quedan bajo el píxel) y de
+              cerca con su tamaño: agrandada siempre, pegada a la cámara era una bola.
    Por tipo: tiempo de arrastre hacia el aire (s; ~tamaño²), gravedad efectiva, crecimiento
    del tamaño (1/s) y si muere al caer al agua. */
-const GOTA = 0, LAMINA = 1, BLANCA = 2, BRUMA = 3;
+const GOTA = 0, LAMINA = 1, BLANCA = 2, BRUMA = 3, GRUMO = 4;
 const TIPO_GOTA = {
-  tau:   [0, 2.5, 1.8, 0.35],
-  grav:  [9.81, 9.81, 8.5, 0.3],
-  crece: [0, 0.7, 0.3, 0.22],
-  muere: [1, 1, 1, 0]
+  tau:   [0, 2.5, 1.8, 0.35, 0],
+  grav:  [9.81, 9.81, 8.5, 0.3, 9.81],
+  crece: [0, 0.7, 0.3, 0.22, 0],
+  muere: [1, 1, 1, 0, 1]
 };
 const gotasGeo = new THREE.BufferGeometry();
 gotasGeo.setAttribute('position', new THREE.BufferAttribute(gotas.pos, 3).setUsage(THREE.DynamicDrawUsage));
@@ -6458,17 +6461,17 @@ varying vec3 vColor;
 void main(){
   vec4 mv = viewMatrix * vec4(position, 1.0);
   float dist = max(-mv.z, 0.5);
-  float t = aTam * uPix / dist;
+  float t = aTam * uPix / dist * (aTipo > 3.5 ? mix(1.0, 3.0, smoothstep(6.0, 20.0, dist)) : 1.0);
   vTipo = aTipo; vVida = aVida; vSemilla = fract(aTam * 971.13 + position.x * 0.37);
   // Lámina, agua blanca y bruma son manchas grandes: tope de 160 px (la GPU admite 255).
-  gl_PointSize = aVida > 0.0 ? clamp(t, 1.0, aTipo > 0.5 ? 160.0 : 24.0) : 0.0;
+  gl_PointSize = aVida > 0.0 ? clamp(t, 1.0, aTipo > 0.5 && aTipo < 3.5 ? 160.0 : 24.0) : 0.0;
   vec3 sun = normalize(uSunDir);
   vec3 cielo = 0.5 * (skySampleLod(vec3(0.0, 1.0, 0.0), uSkyLod.y).rgb
                     + skySampleLod(normalize(vec3(1.0, 0.25, 0.0)), uSkyLod.y).rgb);
   float adelante = pow(max(dot(normalize(position - cameraPosition), sun), 0.0), 8.0);
   vec3 sol = luzSol(sun, 0.0);
   float cob = min(t * t, 1.0);                 // cobertura de las subpíxel
-  if (aTipo < 0.5){
+  if (aTipo < 0.5 || aTipo > 3.5){
     vAlpha = 0.85 * cob * smoothstep(0.0, 0.25, aVida);
     vColor = 0.8 * (sol * (0.3 + 1.5 * adelante) + cielo);
   } else if (aTipo < 1.5){
@@ -6502,8 +6505,8 @@ void main(){
   vec2 pc = gl_PointCoord - 0.5;
   // La lámina se abre en abanico pegada al casco: elipse ancha, no disco.
   float d = length(vTipo > 0.5 && vTipo < 1.5 ? pc * vec2(1.0, 2.2) : pc);
-  float a = (1.0 - smoothstep(vTipo > 2.5 ? 0.0 : 0.2, 0.5, d)) * vAlpha;
-  if (vTipo > 0.5 && vTipo < 2.5){
+  float a = (1.0 - smoothstep(vTipo > 2.5 && vTipo < 3.5 ? 0.0 : 0.2, 0.5, d)) * vAlpha;
+  if (vTipo > 0.5 && vTipo < 2.5){   // (GRUMO, 4, queda fuera: es una gota)
     // Lámina y agua blanca se rompen en hebras y racimos al envejecer: umbral de ruido
     // que sube con la edad (vVida baja de 1 a 0).
     vec2 q = pc * (vTipo < 1.5 ? 2.5 : 5.0) + vSemilla * 37.0;
@@ -6572,6 +6575,42 @@ function salpica(x, y, z, v, r){
   }
   gotasGeo.attributes.aTam.needsUpdate = true;
 }
+const _invG = new THREE.Matrix4(), _rotG = new THREE.Matrix3(), _rotGi = new THREE.Matrix3();
+const _qG = new THREE.Vector3(), _vG = new THREE.Vector3();
+// Saca la partícula o (índice ×3) del casco o de la cabina por la cara más cercana; pierde
+// la velocidad hacia dentro (relativa al barco) y la mitad de la tangencial: escurre. Lo
+// que cae sobre la cubierta o el techo se va por los imbornales: devuelve true y se quita.
+function chocaBarco(o, f, e){
+  const q = _qG.set(gotas.pos[o], gotas.pos[o + 1], gotas.pos[o + 2]).applyMatrix4(_invG);
+  const t = (q.z - f.z0) / (f.z1 - f.z0);
+  if (t <= 0 || t >= 1) return;
+  const regala = f.regala(t);
+  let nx = 0, nz = 0;
+  if (q.y > f.fondo(t) && q.y < regala){
+    const w = f.semimanga(t, q.y);
+    if (Math.abs(q.x) >= w) return;
+    if (regala - q.y < w - Math.abs(q.x)) return true;          // sobre la cubierta
+    const lado = q.x < 0 ? -1 : 1;
+    q.x = lado * (w + 0.02); nx = lado;
+  } else if (q.y >= regala){
+    const [zc, sx, sz, techo] = tipoBarco.cabina;
+    const px = sx - Math.abs(q.x), pz = sz - Math.abs(q.z - zc), py = techo - q.y;
+    if (px <= 0 || pz <= 0 || py <= 0) return;
+    if (py < px && py < pz) return true;                        // sobre el techo
+    else if (px < pz){ const lado = q.x < 0 ? -1 : 1; q.x = lado * (sx + 0.02); nx = lado; }
+    else { const lado = q.z < zc ? -1 : 1; q.z = zc + lado * (sz + 0.02); nz = lado; }
+  } else return;
+  q.applyMatrix4(barco.matrixWorld);
+  gotas.pos[o] = q.x; gotas.pos[o + 1] = q.y; gotas.pos[o + 2] = q.z;
+  // Velocidad relativa al barco, en su marco: sin la parte hacia dentro, tangencial a la mitad.
+  const bx = e.dx * e.vel, bz = e.dz * e.vel;
+  const v = _vG.set(gotas.vel[o] - bx, gotas.vel[o + 1], gotas.vel[o + 2] - bz).applyMatrix3(_rotGi);
+  const vn = v.x * nx + v.z * nz;
+  v.multiplyScalar(0.5);
+  if (vn < 0){ v.x -= 0.5 * vn * nx; v.z -= 0.5 * vn * nz; }
+  v.applyMatrix3(_rotG);
+  gotas.vel[o] = v.x + bx; gotas.vel[o + 1] = v.y; gotas.vel[o + 2] = v.z + bz;
+}
 function actualizaGotas(dt){
   if (dt <= 0) return;
   // Rocío de proa: el agua que abre el casco sube por los costados de la proa; más
@@ -6603,10 +6642,20 @@ function actualizaGotas(dt){
   const rv = P.direccionViento * PI / 180, va = 0.7 * P.velocidadViento;
   const aireX = Math.cos(rv) * va, aireZ = Math.sin(rv) * va;
   const T = TIPO_GOTA;
+  // Choque con el barco (F4): casco (tabla de forma, del fondo a la regala) y cabina (la
+  // caja de la sombra, de la regala al techo), en el marco del casco. Sin esto el rocío,
+  // y los rociones de las olas, atravesaban el barco.
+  const f = P.flotadores && tipoBarco.forma, e = estadoBarco;
+  let R2 = 0;
+  if (f){
+    _invG.copy(barco.matrixWorld).invert();
+    _rotG.setFromMatrix4(barco.matrixWorld); _rotGi.setFromMatrix4(_invG);
+    R2 = Math.pow(0.5 * (f.z1 - f.z0) + 3, 2);
+  }
   for (let i = 0; i < GOTAS_N; i++){
     if (gotas.vida[i] <= 0) continue;
     const o = i * 3, k = gotas.tipo[i];
-    if (k === GOTA){
+    if (k === GOTA || k === GRUMO){
       gotas.vel[o + 1] -= 9.81 * dt;
       gotas.vel[o] *= arrastre; gotas.vel[o + 2] *= arrastre;
     } else {
@@ -6618,11 +6667,15 @@ function actualizaGotas(dt){
       gotas.tam[i] *= 1 + T.crece[k] * dt;
     }
     gotas.pos[o] += gotas.vel[o] * dt; gotas.pos[o + 1] += gotas.vel[o + 1] * dt; gotas.pos[o + 2] += gotas.vel[o + 2] * dt;
+    if (f){
+      const dx = gotas.pos[o] - barco.position.x, dz = gotas.pos[o + 2] - barco.position.z;
+      if (dx * dx + dz * dz < R2 && chocaBarco(o, f, e)){ gotas.vida[i] = 0; continue; }
+    }
     if (gotas.pos[o + 1] < gotas.suelo[i] && gotas.vel[o + 1] < 0){
       if (T.muere[k]) gotas.vida[i] = 0;
       else { gotas.pos[o + 1] = gotas.suelo[i]; gotas.vel[o + 1] = 0; }   // la bruma roza el agua
     }
-    if (gotas.vida[i] > 0) gotas.vida[i] = k === GOTA ? Math.max(gotas.vida[i] - dt * 0.2, 0.01)
+    if (gotas.vida[i] > 0) gotas.vida[i] = k === GOTA || k === GRUMO ? Math.max(gotas.vida[i] - dt * 0.2, 0.01)
                                                       : Math.max(gotas.vida[i] - dt * gotas.ritmoVida[i], 0);
   }
   gotasGeo.attributes.position.needsUpdate = true;

@@ -2807,8 +2807,11 @@ void main(){
     // rejilla de 0.5 m.
     float vetas = ruidoE(vec2(alo * 0.08, tra * 0.45)) * 0.7 + ruidoE(vec2(alo * 0.2, tra * 1.0) + 5.3) * 0.3;
     float moteado = mix(clamp((vetas - 0.5) * 4.0, -0.95, 0.95) + 1.0, 1.0, 0.7 * (1.0 - smoothstep(0.0, 3.0, trasE)));
-    // Sin hélice (velero) el casco deja mucha menos agua blanca que una lancha.
-    f += abs(dAhora - dAntes) * mix(0.2, 0.5, uHelice) * moteado;
+    // Sin hélice (velero) el casco deja mucha menos agua blanca que una lancha. Solo bate
+    // el agua lo que se mueve contra ella a más de ~0.25 m/s: sin umbral, el cabeceo del
+    // barco parado en calma dejaba un velo lechoso alrededor del casco (brillante en la
+    // banda del sol, un halo de un solo lado).
+    f += max(abs(dAhora - dAntes) - 0.25 * uDt, 0.0) * mix(0.2, 0.5, uHelice) * moteado;
     // La boya arrastrada rompe el agua en su borde y deja burbujas detrás. La ola de
     // proa de un cuerpo romo rompe en cuanto el Froude pasa de ~0.5 (V > 1.7 m/s para
     // 1.2 m) y el aire que atrapa crece con V², no con V: con el término lineal solo,
@@ -2855,7 +2858,11 @@ void main(){
   vec2 uv = (ij + 0.5) / uSimN, tx = vec2(1.0 / uSimN, 0.0);
   vec2 grad = vec2(texture2D(uQ, uv + tx.xy).r - texture2D(uQ, uv - tx.xy).r,
                    texture2D(uQ, uv + tx.yx).r - texture2D(uQ, uv - tx.yx).r) / (2.0 * dx);
-  f += smoothstep(0.35, 0.6, length(grad)) * 0.25 * uDt;
+  // La depresión forzada bajo el casco y la boya es empinada pero no rompe (Tidewater la
+  // excluye igual): sin esto su borde, 0.6 m de calado en poco más de un metro, batía agua
+  // sin parar y dejaba un halo lechoso alrededor del barco parado.
+  float forzada = uObjActivo > 0.5 ? caladoCasco(xz, uBarcoInv) + caladoBoya(xz, uBoyaA) : 0.0;
+  f += smoothstep(0.35, 0.6, length(grad)) * (1.0 - smoothstep(0.0, 0.03, forzada)) * 0.25 * uDt;
   gl_FragColor = vec4(clamp(f, 0.0, 3.0), 0.0, 0.0, 1.0);
 }
 `;

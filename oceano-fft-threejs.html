@@ -3275,9 +3275,6 @@ uniform mat4  uSombraBarcoMat;      // mundo → espacio de la cámara de sombra
 uniform float uSombraBarcoTexel;    // 1 / resolución del mapa
 uniform vec4  uBoya;         // xyz = centro de la esfera de la boya, w = radio
 uniform vec4  uObjetos;      // x = visibles, y = agitación barco, z = agitación boya, w = velocidad barco
-uniform vec4  uBigoteB, uBigoteE; // bigotes de babor y estribor: z de la raíz, distancia al eje en la
-                                  // raíz (m), fuerza (0..1), largo (m)
-uniform float uBigoteTan;         // tangente del ángulo con que se abren
 uniform sampler2D uReflObj;  // barco y boya reflejados (alfa = cobertura)
 uniform vec2  uReflRes;      // tamaño en píxeles del buffer de la escena
 
@@ -3336,8 +3333,8 @@ float espumaContacto(vec3 p){
     // costado arrastra una banda blanca ancha a lo largo de la flotación (vídeo de
     // referencia).
     float plano = smoothstep(3.0, 10.0, uObjetos.w) * (1.0 - smoothstep(0.5, 0.8, t));
-    float ancho = 0.25 + 0.5 * proa + 0.25 * ag + 0.6 * plano;
-    e = exp(-d / ancho) * (0.35 + 1.0 * proa + 0.6 * ag + 1.1 * plano) * popa;
+    float ancho = 0.25 + 0.5 * proa + 0.25 * ag + 0.9 * plano;
+    e = exp(-d / ancho) * (0.35 + 1.0 * proa + 0.6 * ag + 1.6 * plano) * popa;
     // Delante de la roda el agua aún no ha tocado el casco: la espuma de proa se
     // abre hacia los costados, no en un círculo que se adelanta al barco.
     e *= exp(-max(lp.z - uCasco.x - uCasco.y, 0.0) / 0.25);
@@ -4005,27 +4002,6 @@ void main(){
     float mota = smoothstep(0.93, 0.995, ruidoEspuma(pA * 14.0 + vec2(uTiempoRacha * 0.4, 0.0)))
                * a * (1.0 - smoothstep(10.0, 40.0, vDist));
     color += luzA * mota * 0.35;
-  }
-  // Bigotes: la cresta de la ola de proa que rompe, una línea que va con el barco, nace en
-  // la raíz del rocío de cada costado y se abre hacia popa. La ruptura (el agua que se
-  // despega del pantoque en chorro) no cabe en la simulación lineal de 0.5 m (planeando,
-  // la cresta junto al casco no pasaba de 0.1 de pendiente), y pintada en ella como espuma
-  // barría toda la cuña: en el mar la espuma viaja con la cresta que se aleja, no se queda.
-  // Aquí es una línea de espuma rota en jirones, más ancha y tenue hacia el final.
-  if (uBigoteB.z + uBigoteE.z > 0.0 && uObjetos.x > 0.5 && !bajo){
-    vec3 lpB = (uBarcoInv * vec4(vWorld.x, 0.0, vWorld.z, 1.0)).xyz;
-    vec4 bg = lpB.x > 0.0 ? uBigoteB : uBigoteE;          // +x = babor
-    float sB = bg.x - lpB.z;                              // metros detrás de la raíz
-    if (sB > 0.0 && sB < bg.w){
-      float anchoB = 0.25 + 0.025 * sB;
-      float dB = abs(lpB.x) - (bg.y + sB * uBigoteTan);
-      // Borde exterior neto (la cresta), interior deshilachado hacia la estela.
-      float linea = exp(-(dB * dB) / (anchoB * anchoB)) * (dB > 0.0 ? 1.0 : 0.8);
-      float fin = smoothstep(0.0, 1.5, sB) * (1.0 - smoothstep(0.35 * bg.w, bg.w, sB));
-      float jirones = smoothstep(0.25, 0.7, granoEspuma(vec2(lpB.z * 0.35, lpB.x * 1.2) + vWorld.xz * 0.15));
-      float b = linea * fin * jirones * bg.z;
-      color = mix(color, foamShade, clamp(b, 0.0, 1.0) * 0.8 * uFoamOpacity * (1.0 - fadeFar));
-    }
   }
 
   // Perspectiva atmosférica. La dirección cámara→punto siempre apunta hacia abajo,
@@ -4870,8 +4846,7 @@ const waterUniforms = {
   uVelViento:{value:P.velocidadViento},
   uRachas:{value:0.7}, uDerivaRacha:{value:new THREE.Vector2()}, uTiempoRacha:{value:0},
   uBarcoInv:{value:new THREE.Matrix4()}, uBoya:{value:new THREE.Vector4(20, 0.3, 5, 0.6)},
-  uObjetos:{value:new THREE.Vector4()},
-  uBigoteB:{value:new THREE.Vector4()}, uBigoteE:{value:new THREE.Vector4()}, uBigoteTan:{value:0.3}, uReflObj:{value:null}, uReflRes:{value:new THREE.Vector2(1, 1)},
+  uObjetos:{value:new THREE.Vector4()}, uReflObj:{value:null}, uReflRes:{value:new THREE.Vector2(1, 1)},
   uBruma:{value:new THREE.Vector4(0, 400, 0, 1900)}, uLluvia:{value:0},
   uSimQ:{value:null}, uSimQPrev:{value:null}, uSimEsp:{value:null}, uSimMezcla:{value:1},
   uSimZona:{value:new THREE.Vector4(0, 0, 128, 0)}, uSimN:{value:P.simResolucion},
@@ -6273,30 +6248,6 @@ function ponPiloto(v){
   document.getElementById('hPiloto').hidden = !v;
 }
 
-// Bigotes de la ola de proa (se pintan en el agua): por costado, raíz en el tramo mojado
-// más a proa y fuerza según la demanda de rocío de ese costado.
-function actualizaBigotes(tipo){
-  // Se abren 18°: siguen al agua lanzada hacia
-  // fuera, no a la cuña de Kelvin (que planeando se cierra a ~10° y los dejaba dentro de
-  // la estela central). Más largos cuanto más rápido.
-  const ub = waterUniforms;
-  ub.uBigoteB.value.set(0, 0, 0, 0); ub.uBigoteE.value.set(0, 0, 0, 0);
-  if (tipo.tramos){
-    const largo = 8 + 1.6 * estadoBarco.vel;
-    ub.uBigoteTan.value = Math.tan(18 * PI / 180);
-    for (const lado of [1, -1]){
-      let raiz = null, dem = 0;
-      for (const c of tipo.tramos) if (c.lado === lado){
-        dem += c.demV + c.demI;
-        if (c.moja > 0.3 && (!raiz || c.z > raiz.z)) raiz = c;
-      }
-      if (!raiz || dem <= 0) continue;
-      (lado > 0 ? ub.uBigoteB : ub.uBigoteE).value.set(raiz.z, raiz.semi(raiz.nivel) + 0.2,
-        Math.min(1, BIGOTE_POR_DEMANDA * dem) * _sstep(3, 8, estadoBarco.vel), largo);
-    }
-  }
-}
-
 function actualizaBarco(dt){
   const tipo = tipoBarco, e = estadoBarco;
   let giro = 0;
@@ -6322,7 +6273,6 @@ function actualizaBarco(dt){
   const c = Math.cos(giro), s = Math.sin(giro);
   posaFlotador(barco, e.x, e.z, e.dx * c + e.dz * s, -e.dx * s + e.dz * c, tipo.dFlot, dt, tipo.dLat);
   if (tipo.tramos){ barco.updateMatrixWorld(true); actualizaTramos(tipo, dt); }
-  actualizaBigotes(tipo);
   if (tipo.velas){
     const t = performance.now() / 1000;
     trimaVelero(barco, tipo, e, t);
@@ -6738,10 +6688,7 @@ function salpica(x, y, z, v, r){
    que la estela de popa. Se pintan como puntos suaves sumados directamente al campo de
    espuma (ONE, ONE), después del paso de la simulación; el transporte, la difusión y la
    disipación los trata ella como al resto. */
-// Fuerza de los bigotes (0..1) por unidad de demanda de rocío del costado: satura con
-// ~15 de demanda, la de un costado del yate planeando.
-const BIGOTE_POR_DEMANDA = 0.07;
-const IMPACTOS_N = 512, ESPUMA_POR_GOTA = 0.01, IMPACTO_RADIO = 0.45;
+const IMPACTOS_N = 512, ESPUMA_POR_GOTA = 0.03, IMPACTO_RADIO = 0.45;
 const impactos = { datos: new Float32Array(IMPACTOS_N * 3), n: 0 };
 const impactosGeo = new THREE.BufferGeometry();
 impactosGeo.setAttribute('position', new THREE.BufferAttribute(impactos.datos, 3).setUsage(THREE.DynamicDrawUsage));

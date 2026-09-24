@@ -5240,7 +5240,6 @@ const TIPOS_BARCO = {
     },
     velas: false, helice: 1, eslora: 5.5,
     dFlot: 2.2, dLat: 2.2, muestreo: [4.5, 3.8, 1.8],
-    proa: { z: 2.2, largo: 0.8, semi: 0.55 },
     reguero: 1.1, factorEstela: 1, radioRefl: 4, vMax: 15,
     // Presión dinámica en la entrada del casco (K de Cp·U²/2g, el de Tidewater).
     presionDinamica: 0.35,
@@ -5286,7 +5285,7 @@ const TIPOS_BARCO = {
 function preparaTipo(tipo){
   tipo.modelo = tipo.crea();
   if (tipo.crea === creaYate) mideYate(tipo);
-  if (!tipo.velas) return;
+  if (!tipo.velas){ tipo.tramos = tramosProa(tipo.forma); return; }
   const sb = tipo.modelo.getObjectByName('Sailboat'), p = sb.profile;
   tipo.sb = sb;
   tipo.forma = {
@@ -5333,13 +5332,169 @@ function mideYate(tipo){
   tipo.eslora = zProa - zPopa;
   tipo.dFlot = 0.35 * tipo.eslora; tipo.dLat = 0.8 * semiF;
   tipo.muestreo = [zProa + 0.8, -zPopa + 0.5, semiF + 0.4];
-  // Rocío: planeando, el agua se abre por los costados de la proa hacia media eslora.
-  // Cada partícula es un grumo de rocío (×3, y 6 veces más), no una gota: a 20-40 m de cámara las gotas
-  // de 1.5-4.5 cm quedaban por debajo del píxel y no se veía nada.
-  tipo.proa = { z: 2.5, largo: 2.5, semi: f.semimanga((3.75 - f.z0) / (f.z1 - f.z0), 0) + 0.1, tam: 3, n: 6 };
   tipo.reguero = 0.8 * f.semimanga(0.02, 0);
   const cab = tipo.modelo.userData.techo;
   tipo.cabina = [(cab.min.z + cab.max.z) / 2, (cab.max.x - cab.min.x) / 2, (cab.max.z - cab.min.z) / 2, cab.max.y];
+}
+
+/* Rocío por contacto (como BoatSpray de Tidewater). La proa de cada costado, de la roda
+   hasta donde el casco abre al 92 % de su manga y un 80 % más hacia popa (en un casco
+   de planeo la proa sale del agua y el rocío nace hacia media eslora: con el trimado de
+   la joroba, a 19-29 kn, el yate solo mojaba por detrás de donde acababan), en 4 tramos
+   más juntos hacia la roda. Marco del casco: +x babor, +z proa.
+   Cada tramo mira el nivel del agua en su sección, en el marco del casco: mojado si pasa
+   de la quilla, y el contacto está donde ese nivel corta el costado (en un fondo en V
+   planeando no es la flotación de diseño). El agua es la del oleaje sin la simulación
+   local: el barco no debe ver su propia depresión (Tidewater resta su campo cercano por
+   lo mismo); pegado al casco leía su hueco y salía siempre en seco. */
+const TRAMOS_POR_COSTADO = 4;
+function tramosProa(f){
+  const zDe = t => f.z0 + (f.z1 - f.z0) * t, tDe = z => (z - f.z0) / (f.z1 - f.z0);
+  let t1 = 0, maxW = 0;
+  for (let i = 0; i <= 400; i++){
+    const t = i / 400, w = f.semimanga(t, 0);
+    if (w > 0.05) t1 = t;
+    maxW = Math.max(maxW, w);
+  }
+  const zRoda = zDe(t1) - 0.02;
+  let zHombro = zRoda;
+  while (zHombro > f.z0 && f.semimanga(tDe(zHombro), 0) < 0.92 * maxW) zHombro -= 0.05;
+  zHombro -= 0.8 * (zRoda - zHombro);
+  const tramos = [];
+  for (const lado of [1, -1]){
+    const zs = [];
+    for (let i = 0; i <= TRAMOS_POR_COSTADO; i++) zs.push(zRoda + (zHombro - zRoda) * Math.pow(i / TRAMOS_POR_COSTADO, 1.3));
+    for (let i = 0; i < TRAMOS_POR_COSTADO; i++){
+      const za = zs[i], zb = zs[i + 1], z = (za + zb) / 2, t = tDe(z);
+      const a = new THREE.Vector3(lado * f.semimanga(tDe(za), 0), 0, za), b = new THREE.Vector3(lado * f.semimanga(tDe(zb), 0), 0, zb);
+      const tg = new THREE.Vector3().subVectors(b, a).normalize();   // hacia popa
+      const dt5 = 0.5 / (f.z1 - f.z0);
+      tramos.push({ lado, z, za, zb, t, largo: a.distanceTo(b), carga: 0, quilla: f.fondo(t), regala: f.regala(t),
+                    pendQuilla: (f.fondo(Math.min(1, t + dt5)) - f.fondo(Math.max(0, t - dt5))) / 1.0,
+                    normal: new THREE.Vector3(-lado * tg.z, 0, lado * tg.x),   // hacia fuera
+                    semi: y => f.semimanga(t, y),
+                    nivel: 0, ritmo: 0, dPrev: null, tPrev: 0, moja: 0, vn: 0, rV: 0, rI: 0, demV: 0, demI: 0,
+                    contacto: new THREE.Vector3(), mundo: new THREE.Vector3() });
+    }
+  }
+  return tramos;
+}
+// Respuesta de una fuente: la velocidad por encima de un umbral, escalada y acotada.
+const respuestaRocio = (v, umbral, escala) => Math.min(30, Math.max(0, v - umbral) * escala);
+const rocioProa = { rafaga: 0, enfriar: 0, golpes: 0, dV: 0, dI: 0 };
+// Cada fotograma: nivel del agua en cada tramo (marco del casco), su ritmo de subida,
+// cuánto se moja, la velocidad con que el costado empuja el agua (normal hacia fuera) y
+// la demanda de rocío por velocidad y por impacto. Pantocazo: la roda cae contra la ola
+// en marcha. Aún no lanza nada (F1): lo usa la emisión.
+const _nT = new THREE.Vector3(), _invB = new THREE.Matrix4(), _pT = new THREE.Vector3();
+function actualizaTramos(tipo, dt){
+  if (!tipo.tramos || dt <= 0) return;
+  const e = estadoBarco, corr = (P.interaccion && barco.userData.corrCpu) || 0;
+  // Un costado por fotograma (cada altura de ola en la CPU cuesta ~0.11 ms; con los 8
+  // tramos era 1 ms): cada tramo se refresca a la mitad de fps, ~15 Hz, lo mismo que llega
+  // la lectura de la GPU.
+  rocioProa.costado = (rocioProa.costado || 0) ^ 1;
+  const ahora = performance.now() / 1000;
+  // Guiñada (rad/s), para la velocidad de cada tramo: v = V·rumbo + ω × r.
+  const rumbo = Math.atan2(e.dx, e.dz);
+  const w = rocioProa.rumbo === undefined ? 0 : Math.atan2(Math.sin(rumbo - rocioProa.rumbo), Math.cos(rumbo - rocioProa.rumbo)) / dt;
+  rocioProa.rumbo = rumbo; rocioProa.w = w;
+  const Vx = e.dx * e.vel, Vz = e.dz * e.vel, velocidad = e.vel;
+  rocioProa.enfriar = Math.max(0, rocioProa.enfriar - dt);
+  _invB.copy(barco.matrixWorld).invert();
+  let golpe = 0, dV = 0, dI = 0;
+  tipo.tramos.forEach((c, k) => {
+    if ((c.lado > 0 ? 0 : 1) !== rocioProa.costado){ dV += c.demV; dI += c.demI; return; }
+    // Nivel del agua en la sección: altura del oleaje sobre la vertical del costado, en
+    // el marco del casco (con cabeceo, balanceo y alzado).
+    const m = c.mundo.set(c.lado * c.semi(0), 0, c.z).applyMatrix4(barco.matrixWorld);
+    const hw = muestreaAltura(m.x, m.z, true) + corr;
+    c.nivel = _pT.set(m.x, hw, m.z).applyMatrix4(_invB).y;
+    // Ritmo solo cuando llega una lectura nueva de la GPU (~15 Hz): la corrección llega a
+    // escalones y cada uno parecía un impacto.
+    if (muestreo.version !== c.version){
+      c.version = muestreo.version;
+      if (c.dPrev !== null && ahora > c.tPrev) c.ritmo += ((c.nivel - c.dPrev) / (ahora - c.tPrev) - c.ritmo) * 0.5;
+      c.dPrev = c.nivel; c.tPrev = ahora;
+    }
+    // Mojado: el agua pasa de la quilla (con 10 cm de transición) y no entierra el costado
+    // hasta la regala.
+    c.moja = _sstep(c.quilla, c.quilla + 0.1, c.nivel) * (1 - _sstep(c.regala - 0.4, c.regala, c.nivel));
+    c.contacto.set(c.lado * (c.semi(c.nivel) + 0.03), c.nivel, c.z);
+    const rx = m.x - barco.position.x, rz = m.z - barco.position.z;
+    const vx = Vx + w * rz, vz = Vz - w * rx;       // ω hacia +y: (ω × r) = (ω·rz, −ω·rx)
+    _nT.copy(c.normal).transformDirection(barco.matrixWorld).setY(0).normalize();
+    // Empuje del costado en planta (proa fina) o del fondo en V (planeando): el fondo baja
+    // contra el agua a V·(pendiente de la quilla + trimado) y el agua sale hacia fuera por
+    // la astilla muerta (tan β a la altura del contacto). Donde el costado va paralelo al
+    // avance, solo cuenta lo segundo.
+    const tanB = Math.max((c.nivel - c.quilla) / Math.max(c.semi(c.nivel), 0.05), 0.15);
+    const vnFondo = velocidad * Math.max(0, c.pendQuilla - barco.rotation.x) / tanB;
+    c.vn = Math.max(0, vx * _nT.x + vz * _nT.z, vnFondo);
+    c.rV = respuestaRocio(c.vn, 0.4, 1.6);
+    c.rI = respuestaRocio(c.ritmo, 0.6, 1.2);
+    c.demV = c.largo * c.rV * c.moja;
+    c.demI = c.largo * c.rI * 3 * c.moja * (0.15 + 0.85 * _sstep(2, 6, velocidad));
+    dV += c.demV; dI += c.demI;
+    if (k % TRAMOS_POR_COSTADO === 0 && c.moja > 0.3 && velocidad > 2.5)
+      golpe = Math.max(golpe, Math.min((c.ritmo - 1.8) * 0.4 + velocidad * 0.02, 1));
+  });
+  if (golpe > 0 && rocioProa.enfriar === 0){ rocioProa.enfriar = 0.4; rocioProa.golpes++; }
+  rocioProa.rafaga = Math.max(rocioProa.rafaga * Math.exp(-dt / 0.15), golpe > 0 ? golpe : 0);
+  rocioProa.dV = dV; rocioProa.dI = dI;
+}
+
+/* Emisión desde los tramos (F2, como BoatSpray de Tidewater): cada tramo lanza en
+   proporción a su demanda. Salida: el 60 % de la velocidad del casco a lo largo del
+   costado (la lámina corre hacia popa pegada a él), hacia fuera 0.8·r + 0.4 y hacia
+   arriba 0.55·r de marcha o 1.15·r de impacto (r = respuesta), ±30 % al azar; un
+   pantocazo lanza más, más alto y más abierto. Nace donde el agua corta el costado,
+   subida por el remanso del agua contra la cara (vn²/2g). Cada partícula es un grumo
+   de rocío de 4.5-13.5 cm (a 20-40 m las gotas reales quedan bajo el píxel), y cae
+   hasta el agua de donde salió. Tope por fotograma para no vaciar el depósito. */
+const ROCIO_POR_DEMANDA = 80, ROCIO_MAX_FOTOGRAMA = 120;
+const _pR = new THREE.Vector3(), _nR = new THREE.Vector3();
+function emiteRocioProa(tipo, dt){
+  const e = estadoBarco, rp = rocioProa, rafaga = rp.rafaga, w = rp.w || 0;
+  const aumento = 1 + 2.5 * rafaga;
+  let total = 0;
+  for (const c of tipo.tramos) total += c.demV + c.demI;
+  if (total <= 1e-4) return;
+  const reparto = Math.min(1, ROCIO_MAX_FOTOGRAMA / (total * ROCIO_POR_DEMANDA * dt * aumento * 1.3));
+  let lanzadas = 0;
+  for (const c of tipo.tramos){
+    const d = c.demV + c.demI;
+    if (d <= 1e-4) continue;
+    c.carga += d * ROCIO_POR_DEMANDA * dt * reparto * aumento;
+    const n = Math.floor(c.carga);
+    if (n <= 0) continue;
+    c.carga -= n;
+    const imp = c.demI / d;
+    const r = c.rV * (1 - imp) + c.rI * imp;
+    const arriba = c.rV * 0.55 * (1 - imp) + c.rI * 1.15 * imp + rafaga * 2.5;
+    const fuera = 0.8 * r + 0.4 + rafaga;
+    const abre = (0.3 * Math.hypot(0.65 * r, arriba) + 0.15) * (1 + rafaga);
+    const sube = Math.min(0.5, c.vn * c.vn / (2 * 9.81) * 0.5);
+    _nR.copy(c.normal).transformDirection(barco.matrixWorld).setY(0).normalize();
+    for (let k = 0; k < n; k++){
+      // Punto al azar del tramo, en la línea de agua, fuera del casco.
+      const z = c.za + (c.zb - c.za) * Math.random();
+      _pR.set(c.lado * (c.semi(c.nivel) + 0.05), c.nivel, z).applyMatrix4(barco.matrixWorld);
+      const yAgua = _pR.y;
+      // Velocidad del casco en ese punto, sin la parte normal a la cara (60 %), más el empuje.
+      const rx = _pR.x - barco.position.x, rz = _pR.z - barco.position.z;
+      let vx = e.dx * e.vel + w * rz, vz = e.dz * e.vel - w * rx;
+      const vnP = vx * _nR.x + vz * _nR.z;
+      vx = (vx - _nR.x * vnP) * 0.6 + _nR.x * fuera;
+      vz = (vz - _nR.z * vnP) * 0.6 + _nR.z * fuera;
+      const a = () => (Math.random() * 2 - 1) * abre;
+      lanzaGota(_pR.x, yAgua + sube * (0.6 + 0.4 * Math.random()), _pR.z, vx + a(), arriba + a(), vz + a(),
+                3 * (0.015 + 0.03 * Math.random()), yAgua - 0.05);
+    }
+    lanzadas += n;
+  }
+  rp.lanzadas = (rp.lanzadas || 0) + lanzadas;
+  if (lanzadas) gotasGeo.attributes.aTam.needsUpdate = true;
 }
 
 const barco = new THREE.Group();
@@ -5987,6 +6142,7 @@ function actualizaBarco(dt){
   // El casco apunta con el abatimiento; la derrota (y la estela) siguen el círculo.
   const c = Math.cos(giro), s = Math.sin(giro);
   posaFlotador(barco, e.x, e.z, e.dx * c + e.dz * s, -e.dx * s + e.dz * c, tipo.dFlot, dt, tipo.dLat);
+  if (tipo.tramos){ barco.updateMatrixWorld(true); actualizaTramos(tipo, dt); }
   if (tipo.velas){
     const t = performance.now() / 1000;
     trimaVelero(barco, tipo, e, t);
@@ -6158,7 +6314,7 @@ const muestreo = {
   // Retraso de la lectura (s): de pedirla a recibirla, y cada cuánto llega una nueva. El
   // barco usa cada lectura hasta la siguiente, así que su edad media es la suma del
   // retraso y medio intervalo.
-  tPide: 0, tLlega: 0, retraso: 0.07, intervalo: 0.07
+  tPide: 0, tLlega: 0, retraso: 0.07, intervalo: 0.07, version: 0
 };
 let cuentaMuestreo = 0;
 function muestreaOlasLocales(){
@@ -6171,7 +6327,7 @@ function muestreaOlasLocales(){
     const ahora = performance.now() / 1000;
     muestreo.retraso += (Math.min(ahora - muestreo.tPide, 0.3) - muestreo.retraso) * 0.2;
     if (muestreo.tLlega) muestreo.intervalo += (Math.min(ahora - muestreo.tLlega, 0.3) - muestreo.intervalo) * 0.2;
-    muestreo.tLlega = ahora;
+    muestreo.tLlega = ahora; muestreo.version++;
     glc.bindBuffer(glc.PIXEL_PACK_BUFFER, muestreo.pbo);
     glc.getBufferSubData(glc.PIXEL_PACK_BUFFER, 0, muestreo.datos);
     glc.bindBuffer(glc.PIXEL_PACK_BUFFER, null);
@@ -6183,6 +6339,8 @@ function muestreaOlasLocales(){
     const cB = corr(0), cO = corr(1);
     barco.userData.hLocal = [(v(3) + v(4)) * 0.5 + cB, v(1) + cB, v(2) + cB, v(3) + cB, v(4) + cB];
     boya.userData.hLocal = [(v(6) + v(7) + v(8) + v(9)) * 0.25 + cO, v(6) + cO, v(7) + cO, v(8) + cO, v(9) + cO];
+    // Corrección CPU → altura visible, para los tramos del rocío (ver actualizaTramos).
+    barco.userData.corrCpu = cB;
     // Rompiente en el objeto: lo que más baja el jacobiano del umbral entre sus puntos,
     // y el punto donde pasa (la banda por la que entra el golpe).
     const rompe = (desde, hasta) => {
@@ -6236,7 +6394,8 @@ function muestreaOlasLocales(){
    Gotas balísticas en CPU (pocas: 900 como máximo), iluminadas en GPU como el rocío.
    Corona al entrar la boya rápido y rocío de proa del barco según su velocidad y lo
    que golpea contra la ola. Al caer al agua desaparecen. */
-const GOTAS_N = 900;
+// 3000: el rocío por contacto del yate planeando mantiene ~2000 vivas (ver emiteRocioProa).
+const GOTAS_N = 3000;
 const gotas = { pos: new Float32Array(GOTAS_N * 3), vel: new Float32Array(GOTAS_N * 3),
                 vida: new Float32Array(GOTAS_N), suelo: new Float32Array(GOTAS_N),
                 tam: new Float32Array(GOTAS_N), sig: 0, acumProa: 0 };
@@ -6283,10 +6442,10 @@ const gotasMesh = new THREE.Points(gotasGeo, new THREE.ShaderMaterial({
 gotasMesh.frustumCulled = false; gotasMesh.renderOrder = 3;
 scene.add(gotasMesh);
 
-function lanzaGota(x, y, z, vx, vy, vz, tam){
+function lanzaGota(x, y, z, vx, vy, vz, tam, suelo = y - 0.05){
   const i = gotas.sig; gotas.sig = (gotas.sig + 1) % GOTAS_N;
   gotas.pos.set([x, y, z], i * 3); gotas.vel.set([vx, vy, vz], i * 3);
-  gotas.vida[i] = 1; gotas.suelo[i] = y - 0.05; gotas.tam[i] = tam;
+  gotas.vida[i] = 1; gotas.suelo[i] = suelo; gotas.tam[i] = tam;
 }
 /* Golpe de cabrilla: cuando la cresta que llega al objeto está rompiendo (lectura de
    la GPU en muestreaOlasLocales) revienta contra él en rociones que el viento se
@@ -6333,18 +6492,20 @@ function actualizaGotas(dt){
   // Rocío de proa: el agua que abre el casco sube por los costados de la proa; más
   // cuanto más rápido va y cuanto más golpea contra la ola (agitación).
   const vb = estadoBarco.vel;
-  if (P.flotadores && vb > 2.5){
+  // Lancha y yate lanzan desde sus tramos de contacto (emiteRocioProa); esto queda para
+  // el velero.
+  if (P.flotadores && tipoBarco.tramos) emiteRocioProa(tipoBarco, dt);
+  else if (P.flotadores && vb > 2.5){
     const agit = barco.userData.agit || 0, pr = tipoBarco.proa;
-    gotas.acumProa += dt * vb * (6 + 70 * agit * agit) * (pr.n || 1);
-    // A ras de agua: sin el alzado de planeo, que sube el casco pero no el agua.
-    const hx = estadoBarco.dx, hz = estadoBarco.dz, y0 = barco.position.y - (barco.userData.alza || 0);
+    gotas.acumProa += dt * vb * (6 + 70 * agit * agit);
+    const hx = estadoBarco.dx, hz = estadoBarco.dz, y0 = barco.position.y;
     while (gotas.acumProa >= 1){
       gotas.acumProa -= 1;
       const lado = Math.random() < 0.5 ? -1 : 1, fondo = pr.z + Math.random() * pr.largo;
       const px = estadoBarco.x + hx * fondo - hz * lado * pr.semi, pz = estadoBarco.z + hz * fondo + hx * lado * pr.semi;
       const vl = vb * (0.15 + 0.2 * Math.random()), vv = vb * (0.12 + 0.25 * Math.random()) * (0.6 + agit);
       lanzaGota(px, y0 + 0.1, pz, hx * vb * 0.5 - hz * lado * vl, vv, hz * vb * 0.5 + hx * lado * vl,
-                (0.015 + 0.03 * Math.random()) * (pr.tam || 1));
+                0.015 + 0.03 * Math.random());
     }
     gotasGeo.attributes.aTam.needsUpdate = true;
   }

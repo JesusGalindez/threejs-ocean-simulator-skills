@@ -1,7 +1,8 @@
 // Caza del factor 2: ejecuta estimateHs (extraído del HTML) vs validador, por bandas.
 import fs from 'fs';
+import { fileURLToPath } from 'url';
 const PI = Math.PI;
-const src = fs.readFileSync('/Users/albertogalindez/Documents/Simulacion del Mar/oceano-fft-threejs.html', 'utf8');
+const src = fs.readFileSync(fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '') + '/oceano-fft-threejs.html', 'utf8');
 // Extrae el cuerpo de estimateHs y lo adapta: P/sim/swellA/hsValue como parámetros.
 let cuerpo = src.match(/function estimateHs\(\)\{([\s\S]*?)\n\}/)[1];
 const fabrica = new Function('P', 'sim', 'estado',

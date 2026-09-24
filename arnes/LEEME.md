@@ -1,4 +1,4 @@
-# Arnés de verificación (§5 de `mejoras-oceano.md`)
+# Arnés de verificación (§5 de `docs/mejoras-oceano.md`)
 
 Scripts Playwright + Node usados para verificar `oceano-fft-threejs.html`.
 El original **nunca** se modifica: `genera-prueba.mjs` genera una copia en

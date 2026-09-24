@@ -1,7 +1,7 @@
 #!/bin/bash
 # Sirve el ORIGINAL sin modificar y lo abre en Safari (GPU real). Uso: safari-mira.sh [segundos]
 PORT=8903
-DIR="/Users/albertogalindez/Documents/Simulacion del Mar"
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$DIR" || exit 1
 python3 -m http.server $PORT >/dev/null 2>&1 &
 SRV=$!

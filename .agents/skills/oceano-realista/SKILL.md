@@ -7,7 +7,7 @@ description: Cómo se hace el mar realista de oceano-fft-threejs.html - oleaje e
 
 Referencia viva: `oceano-fft-threejs.html`, un solo HTML para CodePen (three 0.160 por
 importmap, WebGL2 con render targets flotantes). Documento de diseño con historia y
-verificaciones: `mejoras-oceano.md` (parte de su texto es anterior a lo que hay ahora;
+verificaciones: `docs/mejoras-oceano.md` (parte de su texto es anterior a lo que hay ahora;
 manda el código). Busca por nombre: `H0_FRAG`, `SPECTRUM_FRAG`, `BUTTERFLY_FRAG`,
 `ASSEMBLE_FRAG`, `DERIV_FRAG`, `WATER_VERT`, `WATER_FRAG`, `MALLA`, `JERLOV`,
 `estimateHs`, `nucleoElfouhaily`, `CALIDADES`, `PRESETS`, `controlResolucion`.

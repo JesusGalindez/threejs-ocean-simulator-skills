@@ -11,8 +11,10 @@
 import http from 'http';
 import fs from 'fs';
 import { execSync, spawnSync } from 'child_process';
+import { fileURLToPath } from 'url';
 
-const DIR = '/Users/albertogalindez/Documents/Simulacion del Mar';
+// Carpeta del repo, a partir de la de este script (arnes/).
+const DIR = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 const escenas = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const ORIG = process.argv[3] || DIR + '/oceano-fft-threejs.html';
 const PREFIJO = process.argv[4] || 'x';

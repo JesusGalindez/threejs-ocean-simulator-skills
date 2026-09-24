@@ -4,8 +4,10 @@ import { chromium } from 'playwright-core';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 
-const DIR = '/Users/albertogalindez/Documents/Simulacion del Mar';
+// Carpeta del repo, a partir de la de este script (arnes/).
+const DIR = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 const ORIG = path.join(DIR, 'oceano-fft-threejs.html');
 const PRESET = process.argv[2] || null;
 

@@ -9,10 +9,11 @@ archivo. Se edita aquí.
 - `oceano-fft-threejs.html` — el simulador: un solo HTML para CodePen (three.js 0.160
   por importmap, WebGL2). Mar FFT, cielo físico con nubes, barcos pilotables,
   interacción del agua con los objetos.
-- `yate/` — yate De Antonio D50 Coupé procedural (`d50.js`) con su visor y fotos.
+- `yate/` — yate D50 Coupé procedural (`d50.js`) con su visor. Las fotos de referencia
+  del fabricante no se publican: van en `yate/referencias/`, ignorada por git.
 - `velero/` — velero de 12 m (TypeScript + Vite) que se incrusta en el HTML.
 - `arnes/` — pruebas y mediciones (ver `arnes/LEEME.md`).
-- `mejoras-oceano.md` — documento de diseño e historia del mar (parte es anterior al
+- `docs/mejoras-oceano.md` — documento de diseño e historia del mar (parte es anterior al
   código actual; manda el código).
 - `tidewater/` — clon de un proyecto externo usado como referencia; no es de este repo.
 

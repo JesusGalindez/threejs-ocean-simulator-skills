@@ -6,7 +6,8 @@ description: Cómo modelar un yate a motor realista por código en three.js (sin
 # Yate procedural por fuera y por dentro
 
 Referencia viva: `yate/d50.js` (De Antonio D50 Coupé, ~900 líneas, `crearYateD50`,
-`formasD50`), visor `yate/index.html`, fotos en `yate/referencias/`. El velero de
+`formasD50`), visor `yate/index.html`, fotos en `yate/referencias/` (solo en local: son
+del fabricante y no se publican). El velero de
 `velero/src` (TypeScript) sigue la misma filosofía en un proyecto con Vite.
 
 ## 0. Antes de modelar: medidas y marco

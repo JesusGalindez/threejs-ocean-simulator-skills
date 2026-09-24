@@ -2,8 +2,10 @@
 // El original jamás se modifica. Falla ruidosamente si el ancla no es única.
 // Uso: node genera-prueba.mjs [salida.html]
 import fs from 'fs';
+import { fileURLToPath } from 'url';
 
-const DIR = '/Users/albertogalindez/Documents/Simulacion del Mar';
+// Carpeta del repo, a partir de la de este script (arnes/).
+const DIR = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 const ORIG = DIR + '/oceano-fft-threejs.html';
 const SALIDA = process.argv[2] || '/tmp/oceano-prueba.html';
 const src = fs.readFileSync(ORIG, 'utf8');

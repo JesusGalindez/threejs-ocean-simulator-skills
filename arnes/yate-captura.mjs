@@ -7,8 +7,10 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { spawnSync } from 'child_process';
+import { fileURLToPath } from 'url';
 
-const DIR = '/Users/albertogalindez/Documents/Simulacion del Mar';
+// Carpeta del repo, a partir de la de este script (arnes/).
+const DIR = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 const VISTAS = process.argv[2] || 'Perfil,Aérea 3/4,Proa baja,Navegando,Popa 3/4';
 const FONDO = process.argv[3] || 'estudio';
 const SALIDA = process.argv[4] || '/tmp';

@@ -2,7 +2,8 @@
 //
 // Ejes: +X proa, +Y arriba, +Z estribor; y = 0 es la flotación de diseño; 1 unidad = 1 m.
 // Medidas de la ficha: eslora 14,9 m, manga 4,4 m, calado 0,7 m. Alturas y posiciones
-// medidas sobre el perfil de referencias/d50-3.png (48,5 px/m, quilla en y = -0,5).
+// medidas sobre el perfil de referencias/d50-3.png (48,5 px/m, quilla en y = -0,5); las fotos
+// del fabricante no se publican en el repo (yate/referencias/ está en .gitignore).
 //
 // Uso: const yate = crearYateD50({ colorCasco: '#f1f0ec' }); escena.add(yate);
 //      en el bucle: yate.userData.actualiza(tiempoEnSegundos)  (ondea la bandera)

@@ -91,15 +91,6 @@ Los bloques `VELERO` y `YATE` del HTML son generados: se edita `velero/src` o
 `yate/d50.js` y se regenera con `node arnes/incrusta-velero.mjs` /
 `node arnes/incrusta-yate.mjs`.
 
-## Notas
-
-- Desarrollado y medido en un MacBook de 2015 (Intel HD 6000); la calidad *Media* apunta
-  a 30 fps ahí con resolución dinámica. Con GPU más rápida, *Alta* o *Ultra*.
-- El yate es un modelo independiente hecho por aficionados, sin relación con De Antonio
-  Yachts ni respaldo suyo; el nombre indica el barco real en que se inspira.
-- Parte de las ideas de la interacción barco–agua vienen de
-  [Tidewater](https://github.com/dgreenheck/tidewater), de Daniel Greenheck (MIT).
-
 ## Licencia
 
 [MIT](LICENSE). Los archivos de `referencias/` conservan su propia licencia MIT.

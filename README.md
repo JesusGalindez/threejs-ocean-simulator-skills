@@ -91,16 +91,6 @@ referencias/              MIT-licensed third-party references for a future beach
 The `VELERO` and `YATE` blocks inside the HTML are generated: edit `velero/src` or
 `yate/d50.js` and run `node arnes/incrusta-velero.mjs` / `node arnes/incrusta-yate.mjs`.
 
-## Notes
-
-- Code comments and UI are in Spanish.
-- Developed and measured on a 2015 MacBook (Intel HD 6000); the *Media* quality preset
-  targets 30 fps there with dynamic resolution. Faster GPUs can use *Alta* or *Ultra*.
-- The yacht is an independent fan model. It is not affiliated with or endorsed by
-  De Antonio Yachts; the name refers to the real boat it was modelled after.
-- Some ideas for the boat–water interaction come from
-  [Tidewater](https://github.com/dgreenheck/tidewater) by Daniel Greenheck (MIT).
-
 ## License
 
 [MIT](LICENSE). Files in `referencias/` keep their own MIT license.

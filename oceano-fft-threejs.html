@@ -6497,7 +6497,10 @@ const TIPO_GOTA = {
   tau:   [0, 2.5, 1.8, 0.35, 0],
   grav:  [9.81, 9.81, 8.5, 0.3, 9.81],
   crece: [0, 0.7, 0.3, 0.22, 0],
-  muere: [1, 1, 1, 0, 1]
+  muere: [1, 1, 1, 0, 1],
+  // Agua que deja al caer, en gotas (espuma en la simulación local, ver depositaImpactos).
+  // Solo el rocío del barco: la GOTA de los demás emisores ya tiene su espuma propia.
+  deja:  [0, 2, 4, 0, 1]
 };
 const gotasGeo = new THREE.BufferGeometry();
 gotasGeo.setAttribute('position', new THREE.BufferAttribute(gotas.pos, 3).setUsage(THREE.DynamicDrawUsage));
@@ -6626,6 +6629,54 @@ function salpica(x, y, z, v, r){
   }
   gotasGeo.attributes.aTam.needsUpdate = true;
 }
+/* Espuma donde cae el rocío. Cada partícula del rocío del barco que vuelve al agua deja
+   su agua batida en la simulación local (como el depósito de fx/Spray de Tidewater): la
+   de la lámina y la de la ola de proa cae en una franja a los costados, y como el barco
+   avanza esa franja queda atrás en dos rastros blancos que se abren desde la proa, igual
+   que la estela de popa. Se pintan como puntos suaves sumados directamente al campo de
+   espuma (ONE, ONE), después del paso de la simulación; el transporte, la difusión y la
+   disipación los trata ella como al resto. */
+const IMPACTOS_N = 512, ESPUMA_POR_GOTA = 0.025, IMPACTO_RADIO = 0.45;
+const impactos = { datos: new Float32Array(IMPACTOS_N * 3), n: 0 };
+const impactosGeo = new THREE.BufferGeometry();
+impactosGeo.setAttribute('position', new THREE.BufferAttribute(impactos.datos, 3).setUsage(THREE.DynamicDrawUsage));
+const impactosMat = new THREE.ShaderMaterial({
+  uniforms: { uZona: { value: new THREE.Vector4() }, uPx: { value: 3 }, uCant: { value: ESPUMA_POR_GOTA } },
+  vertexShader: /* glsl */`
+    uniform vec4 uZona; uniform float uPx;
+    varying float vCant;
+    void main(){
+      vCant = position.z;
+      gl_Position = vec4((position.xy - uZona.xy) / uZona.z * 2.0 - 1.0, 0.0, 1.0);
+      gl_PointSize = uPx;
+    }`,
+  fragmentShader: /* glsl */`
+    uniform float uCant;
+    varying float vCant;
+    void main(){
+      float d = length(gl_PointCoord - 0.5);
+      gl_FragColor = vec4((1.0 - smoothstep(0.15, 0.5, d)) * vCant * uCant, 0.0, 0.0, 0.0);
+    }`,
+  blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
+  blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, depthTest: false, depthWrite: false });
+const impactosEscena = new THREE.Scene();
+{ const pts = new THREE.Points(impactosGeo, impactosMat); pts.frustumCulled = false; impactosEscena.add(pts); }
+function depositaImpactos(){
+  const n = impactos.n; impactos.n = 0;
+  const z = waterUniforms.uSimZona.value;
+  if (!n || z.w < 0.5) return;
+  impactosGeo.setDrawRange(0, n);
+  impactosGeo.attributes.position.needsUpdate = true;
+  impactosMat.uniforms.uZona.value.copy(z);
+  impactosMat.uniforms.uPx.value = Math.max(2, 2 * IMPACTO_RADIO / (z.z / SIM_N));
+  const ac = renderer.autoClear;
+  renderer.autoClear = false;
+  renderer.setRenderTarget(simLocal.esp[simLocal.ie]);
+  renderer.render(impactosEscena, quadCam);
+  renderer.setRenderTarget(null);
+  renderer.autoClear = ac;
+}
+
 const _invG = new THREE.Matrix4(), _rotG = new THREE.Matrix3(), _rotGi = new THREE.Matrix3();
 const _qG = new THREE.Vector3(), _vG = new THREE.Vector3();
 // Saca la partícula o (índice ×3) del casco o de la cabina por la cara más cercana; pierde
@@ -6724,7 +6775,12 @@ function actualizaGotas(dt){
       if (dx * dx + dz * dz < R2 && chocaBarco(o, f, e)){ gotas.vida[i] = 0; continue; }
     }
     if (gotas.pos[o + 1] < gotas.suelo[i] && gotas.vel[o + 1] < 0){
-      if (T.muere[k]) gotas.vida[i] = 0;
+      if (T.muere[k]){
+        gotas.vida[i] = 0;
+        if (T.deja[k] && impactos.n < IMPACTOS_N){
+          impactos.datos.set([gotas.pos[o], gotas.pos[o + 2], T.deja[k]], impactos.n * 3); impactos.n++;
+        }
+      }
       else { gotas.pos[o + 1] = gotas.suelo[i]; gotas.vel[o + 1] = 0; }   // la bruma roza el agua
     }
     if (gotas.vida[i] > 0) gotas.vida[i] = k === GOTA || k === GRUMO ? Math.max(gotas.vida[i] - dt * 0.2, 0.01)
@@ -7797,6 +7853,7 @@ function frame(){
   }
 
   pasoSimLocal(dtEsc);
+  depositaImpactos();
   entorno.t += dt;
   if (entorno.t > 2 && P.flotadores) actualizaEntorno();
   pintaReflejo();

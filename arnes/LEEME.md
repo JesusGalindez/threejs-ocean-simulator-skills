@@ -65,6 +65,10 @@ node bateria.mjs                                 # batería §5.3 completa
   con three y sus addons como externos (usa la versión del importmap). El velero se
   edita en `velero/src` y se regenera con `node arnes/incrusta-velero.mjs`; el bloque
   del HTML no se toca a mano. Requiere `npm install` en `velero/` (trae esbuild con Vite).
+- `incrusta-yate.mjs` — copia el yate D50 (`yate/d50.js`, JS legible, sin compilar) en el
+  HTML entre `/* YATE:INICIO */` y `/* YATE:FIN */`, envuelto en una función que recibe
+  THREE y RoundedBoxGeometry. Se edita `yate/d50.js` y se regenera con
+  `node arnes/incrusta-yate.mjs`; el bloque del HTML no se toca a mano.
 - `mide-fluido.sh` pone la lancha (`ponBarco('lancha')`) antes de medir: las pruebas
   físicas de Kelvin, ola a 20 m y transversales se calibraron con ella.
 

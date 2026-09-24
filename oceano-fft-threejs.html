@@ -70,6 +70,7 @@
     <span id="hRes">—</span>
     <span id="hHs">—</span>
   </div>
+  <div class="hint" id="hPiloto" hidden><b id="hNudos">0 kn</b> · <b>W/S</b> o ↑/↓ velocidad · <b>A/D</b> o ←/→ timón</div>
   <div class="hint">Arrastra para orbitar · rueda para acercar · <b>H</b> oculta los controles</div>
 </div>
 
@@ -90,6 +91,907 @@ import { RoundedBoxGeometry as velRoundedBoxGeometry } from 'three/addons/geomet
 import { mergeGeometries as velmergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 const VELERO=((THREE_,addons_)=>{var __defProp=Object.defineProperty;var __defNormalProp=(obj,key,value)=>key in obj?__defProp(obj,key,{enumerable:true,configurable:true,writable:true,value}):obj[key]=value;var __publicField=(obj,key,value)=>__defNormalProp(obj,typeof key!=="symbol"?key+"":key,value);const THREE16=THREE_;var REF_LENGTH=12;var REF_BEAM=3.7;var boatConfig={length:12,beam:3.7,hullHeight:2.1,freeboard:1.5,draft:2,mastHeight:17,boomLength:5,mastStation:.52,boomHeightAboveDeck:1.72,hullColor:"#f3f0e8",deckColor:"#b88752",sailOpacity:.86,detailLevel:2};var DETAIL={0:{stations:16,sidePts:8,deckX:22,sailU:10,sailV:12,tubeSegments:6,cableRadial:4,railSpacing:1.7,hardware:false},1:{stations:24,sidePts:10,deckX:34,sailU:14,sailV:18,tubeSegments:10,cableRadial:5,railSpacing:1.35,hardware:true},2:{stations:36,sidePts:14,deckX:52,sailU:22,sailV:32,tubeSegments:14,cableRadial:6,railSpacing:1.02,hardware:true},3:{stations:52,sidePts:20,deckX:72,sailU:34,sailV:46,tubeSegments:22,cableRadial:8,railSpacing:.82,hardware:true}};const THREE2=THREE_;function makeTeakTexture(){const S=512;const c=document.createElement("canvas");c.width=c.height=S;const ctx=c.getContext("2d");const grad=ctx.createLinearGradient(0,0,0,S);grad.addColorStop(0,"#cfa066");grad.addColorStop(.5,"#c2924f");grad.addColorStop(1,"#cf9f63");ctx.fillStyle=grad;ctx.fillRect(0,0,S,S);const plankW=46;for(let y=0;y<S;y+=plankW){ctx.fillStyle="rgba(60,38,18,0.55)";ctx.fillRect(0,y,S,2.5);ctx.fillStyle="rgba(255,235,200,0.18)";ctx.fillRect(0,y+3,S,1)}let row=0;for(let y=0;y<S;y+=plankW,row++){const joints=[90+row*173%220,300+row*97%160];for(const jx of joints){ctx.fillStyle="rgba(60,38,18,0.5)";ctx.fillRect(jx,y,2.5,plankW)}}for(let i=0;i<900;i++){const y=Math.random()*S;const x=Math.random()*S;const len=30+Math.random()*140;const dark=Math.random()>.5;ctx.strokeStyle=dark?`rgba(96,62,28,${.05+Math.random()*.1})`:`rgba(255,232,190,${.04+Math.random()*.08})`;ctx.lineWidth=.6+Math.random()*.9;ctx.beginPath();ctx.moveTo(x,y);ctx.bezierCurveTo(x+len*.3,y+(Math.random()-.5)*3,x+len*.7,y+(Math.random()-.5)*3,x+len,y);ctx.stroke()}const tex=new THREE2.CanvasTexture(c);tex.wrapS=tex.wrapT=THREE2.RepeatWrapping;tex.repeat.set(7.5,1.6);tex.anisotropy=8;tex.colorSpace=THREE2.SRGBColorSpace;return tex}function makeSailTexture(){const S=512;const c=document.createElement("canvas");c.width=c.height=S;const ctx=c.getContext("2d");ctx.fillStyle="#f6f4ec";ctx.fillRect(0,0,S,S);for(let y=0;y<S;y+=74){ctx.fillStyle="rgba(120,120,110,0.28)";ctx.fillRect(0,y,S,2);ctx.fillStyle="rgba(255,255,255,0.5)";ctx.fillRect(0,y+2,S,2);ctx.fillStyle="rgba(110,110,100,0.18)";for(let x=0;x<S;x+=18)ctx.fillRect(x,y+6,8,1)}for(let row=0;row<S/74;row++){const x=(row%2===0?170:330)+row*40%80;ctx.fillStyle="rgba(120,120,110,0.18)";ctx.fillRect(x,row*74,1.5,74)}for(let i=0;i<2600;i++){const v=220+Math.floor(Math.random()*35);ctx.fillStyle=`rgba(${v},${v},${v-8},0.12)`;ctx.fillRect(Math.random()*S,Math.random()*S,1,1)}const tex=new THREE2.CanvasTexture(c);tex.wrapS=tex.wrapT=THREE2.RepeatWrapping;tex.anisotropy=8;tex.colorSpace=THREE2.SRGBColorSpace;return tex}function createBoatMaterials(cfg){const teak=makeTeakTexture();const cloth=makeSailTexture();const hull=new THREE2.MeshPhysicalMaterial({color:new THREE2.Color(cfg.hullColor),metalness:.05,roughness:.26,clearcoat:.55,clearcoatRoughness:.32,envMapIntensity:.9,side:THREE2.DoubleSide});const cabinWhite=new THREE2.MeshPhysicalMaterial({color:16118764,metalness:.05,roughness:.3,clearcoat:.5,clearcoatRoughness:.35,side:THREE2.DoubleSide});const deckTeak=new THREE2.MeshPhysicalMaterial({color:new THREE2.Color(cfg.deckColor),map:teak,metalness:0,roughness:.52,clearcoat:.18,clearcoatRoughness:.6});const deckTeakDark=new THREE2.MeshPhysicalMaterial({color:9265720,map:teak.clone(),metalness:0,roughness:.62});deckTeakDark.map.repeat.set(5,1.4);const cushion=new THREE2.MeshStandardMaterial({color:14275783,roughness:.85,metalness:0});const glass=new THREE2.MeshPhysicalMaterial({color:1318954,metalness:.2,roughness:.08,transparent:true,opacity:.66,clearcoat:1,clearcoatRoughness:.06,envMapIntensity:1.5,side:THREE2.DoubleSide});const mast=new THREE2.MeshStandardMaterial({color:4541009,metalness:.78,roughness:.3});const metalDark=new THREE2.MeshStandardMaterial({color:3356734,metalness:.85,roughness:.28});const metalPolished=new THREE2.MeshStandardMaterial({color:13094096,metalness:.95,roughness:.18});const rigging=new THREE2.MeshStandardMaterial({color:5659489,metalness:.62,roughness:.34});const rope=new THREE2.MeshStandardMaterial({color:2828838,metalness:.05,roughness:.92});const rubber=new THREE2.MeshStandardMaterial({color:1842720,metalness:.1,roughness:.8,side:THREE2.DoubleSide});const sail=new THREE2.MeshPhysicalMaterial({color:16316143,map:cloth,metalness:0,roughness:.72,sheen:.7,sheenColor:new THREE2.Color(16777215),sheenRoughness:.7,transparent:true,opacity:cfg.sailOpacity,side:THREE2.DoubleSide,depthWrite:true});const sailJib=sail.clone();sailJib.map=cloth.clone();sailJib.map.needsUpdate=true;sailJib.opacity=Math.min(.95,cfg.sailOpacity+.05);sailJib.color=new THREE2.Color(16645109);const underwater=new THREE2.MeshStandardMaterial({color:2765112,metalness:.25,roughness:.45,side:THREE2.DoubleSide});const stripe=new THREE2.MeshStandardMaterial({color:2303529,metalness:.3,roughness:.5,side:THREE2.DoubleSide});const soleTex=teak.clone();soleTex.needsUpdate=true;soleTex.repeat.set(10,1.2);const interiorSole=new THREE2.MeshPhysicalMaterial({color:14200958,map:soleTex,roughness:.48,clearcoat:.25,clearcoatRoughness:.5,side:THREE2.DoubleSide});const bulkhead=new THREE2.MeshStandardMaterial({color:15525851,roughness:.62,metalness:.02,side:THREE2.DoubleSide});const interiorWood=new THREE2.MeshPhysicalMaterial({color:13212254,map:teak.clone(),roughness:.44,clearcoat:.3,clearcoatRoughness:.45});interiorWood.map.repeat.set(3,1);interiorWood.map.needsUpdate=true;const fabricInterior=new THREE2.MeshStandardMaterial({color:14867920,roughness:.9,metalness:0});const fabricAccent=new THREE2.MeshStandardMaterial({color:10119749,roughness:.85,metalness:0});const ceramic=new THREE2.MeshStandardMaterial({color:15921644,roughness:.25,metalness:0});const screen=new THREE2.MeshStandardMaterial({color:727594,emissive:new THREE2.Color(1788523),emissiveIntensity:.85,roughness:.3,metalness:.4});const lightLens=new THREE2.MeshStandardMaterial({color:16773848,emissive:new THREE2.Color(16767392),emissiveIntensity:1.6,roughness:.4});return{hull,cabinWhite,deckTeak,deckTeakDark,cushion,glass,mast,metalDark,metalPolished,rigging,rope,rubber,sail,sailJib,underwater,stripe,interiorSole,bulkhead,interiorWood,fabricInterior,fabricAccent,ceramic,screen,lightLens}}const THREE22=THREE_;var clamp01=v=>Math.min(1,Math.max(0,v));var smoothstep=(a,b,x)=>{const t=clamp01((x-a)/(b-a));return t*t*(3-2*t)};var lerp=THREE22.MathUtils.lerp;var HullProfile=class{constructor(cfg){__publicField(this,"cfg");__publicField(this,"L");__publicField(this,"B");__publicField(this,"sx");__publicField(this,"sz");this.cfg=cfg;this.L=cfg.length;this.B=cfg.beam;this.sx=cfg.length/REF_LENGTH;this.sz=cfg.beam/REF_BEAM}x(t){return-this.L/2+t*this.L}tFromX(x){return clamp01((x+this.L/2)/this.L)}halfBeam(t){const hb=this.B/2;let f;if(t<.12){f=.9+.1*smoothstep(0,.12,t)}else if(t<.5){f=1-.02*((t-.12)/.38)}else{const u=clamp01((t-.5)/.5);f=Math.pow(1-u,.72)}return hb*Math.max(f,t>=1?.001:0)}get sheerBase(){return this.cfg.freeboard-.03}deckEdgeY(t){const bowRise=.62*Math.pow(smoothstep(.7,1,t),1.7);const sternDrop=-.1*(1-smoothstep(0,.14,t));const gentleSheer=.05*Math.sin(Math.PI*t)-.02;return this.sheerBase+bowRise+sternDrop+gentleSheer}bottomY(t){const mid=this.cfg.freeboard-this.cfg.hullHeight;const transom=Math.max(mid+.1,-.1);const bow=smoothstep(.6,1,t);const stern=1-smoothstep(0,.2,t);let y=mid;y+=(this.sheerBase-mid)*bow*bow;y+=(transom-mid)*stern*stern;return y}rakeX(t,heightFrac){const bow=smoothstep(.78,1,t);const stern=1-smoothstep(0,.1,t);return .95*bow*Math.pow(heightFrac,1.15)-.28*stern*heightFrac}deckPoint(t,q,inset=1){const b=this.halfBeam(t)*inset;const edge=this.deckEdgeY(t);const crown=.085*(1-q*q)*(1-.35*smoothstep(.85,1,t));const x=this.x(t)+this.rakeX(t,1)*.9;return new THREE22.Vector3(x,edge+.012+crown,q*b)}innerHalfWidth(t,y){return Math.max(.2,this.halfWidthAt(t,y)-.04)}bulkheadOutline(t,yFloor,inset=.94){yFloor=Math.max(yFloor,this.bottomY(t)+.06);const wF=this.innerHalfWidth(t,yFloor)*inset;const pts=[[-wF,yFloor]];for(let k=0;k<=14;k++){const q=-.98+1.96*k/14;const d=this.deckPoint(t,q,inset);pts.push([d.z,d.y-.07])}pts.push([wF,yFloor]);return pts}sectionN(t){return 2.6-1.1*smoothstep(.55,1,t)}halfWidthAt(t,y){const top=this.deckEdgeY(t);const bot=this.bottomY(t);if(y<=bot)return 0;const h=Math.min(1,(y-bot)/Math.max(.001,top-bot));const n=this.sectionN(t);return this.halfBeam(t)*Math.pow(1-Math.pow(1-h,n),1/n)}section(t,sidePts){const b=this.halfBeam(t);const top=this.deckEdgeY(t);const bot=this.bottomY(t);const m=sidePts;const pts=[];const n=this.sectionN(t);const shape=u=>{const theta=u*Math.PI*.5;const z=-b*Math.pow(Math.cos(theta),2/n);const y=bot+(top-bot)*(1-Math.pow(Math.sin(theta),2/n));return{z,y}};for(let k=0;k<=m;k++){const u=k/m;const{z,y}=shape(u);const hf=(y-bot)/Math.max(.001,top-bot);pts.push(new THREE22.Vector3(this.x(t)+this.rakeX(t,hf),y,z))}for(let k=m-1;k>=0;k--){const u=k/m;const s=shape(u);const y=s.y;const hf=(y-bot)/Math.max(.001,top-bot);pts.push(new THREE22.Vector3(this.x(t)+this.rakeX(t,hf),y,-s.z))}return pts}};const THREE4=THREE_;const THREE3=THREE_;function tag(obj,component,name,extra={}){obj.name=name??`boat_${component}`;obj.userData={type:"boat_component",component,semanticClass:component,editable:true,...extra};return obj}function tagMesh(mesh,component,name){tag(mesh,component,name);mesh.castShadow=true;mesh.receiveShadow=true;return mesh}function loftSections(sections,opts={}){const{capStart=true,capEnd=true,closed=true}=opts;const N=sections.length;const P=sections[0].length;const positions=[];const uvs=[];const indices=[];for(let i=0;i<N;i++){for(let j=0;j<P;j++){const v=sections[i][j];positions.push(v.x,v.y,v.z);uvs.push(i/(N-1),j/(P-1))}}for(let i=0;i<N-1;i++){for(let j=0;j<(closed?P:P-1);j++){const a=i*P+j;const b=i*P+(j+1)%P;const c=(i+1)*P+(j+1)%P;const d=(i+1)*P+j;indices.push(a,d,b,b,d,c)}}const cap=(sectionIndex,front)=>{const base=sectionIndex*P;const center=new THREE3.Vector3;for(let j=0;j<P;j++)center.add(sections[sectionIndex][j]);center.multiplyScalar(1/P);const ci=positions.length/3;positions.push(center.x,center.y,center.z);uvs.push(.5,.5);for(let j=0;j<P;j++){const a=base+j;const b=base+(j+1)%P;if(front)indices.push(ci,a,b);else indices.push(ci,b,a)}};if(capStart)cap(0,true);if(capEnd)cap(N-1,false);const geo=new THREE3.BufferGeometry;geo.setAttribute("position",new THREE3.Float32BufferAttribute(positions,3));geo.setAttribute("uv",new THREE3.Float32BufferAttribute(uvs,2));geo.setIndex(indices);geo.computeVertexNormals();geo.computeBoundingSphere();return geo}function makeTube(points,radius,tubularSegments=16,radialSegments=6){const curve=Array.isArray(points)?points.length===2?new THREE3.LineCurve3(points[0],points[1]):new THREE3.CatmullRomCurve3(points):points;const seg=Array.isArray(points)?Math.max(tubularSegments,points.length-1):tubularSegments;return new THREE3.TubeGeometry(curve,seg,radius,radialSegments,false)}function makeRibbon(top,bottom,flip=false){const N=top.length;const positions=[];const uvs=[];const indices=[];for(let i=0;i<N;i++){positions.push(top[i].x,top[i].y,top[i].z);positions.push(bottom[i].x,bottom[i].y,bottom[i].z);uvs.push(i/(N-1),1,i/(N-1),0)}for(let i=0;i<N-1;i++){const a=i*2;const b=i*2+1;const c=i*2+3;const d=i*2+2;if(!flip)indices.push(a,b,d,b,c,d);else indices.push(a,d,b,b,d,c)}const geo=new THREE3.BufferGeometry;geo.setAttribute("position",new THREE3.Float32BufferAttribute(positions,3));geo.setAttribute("uv",new THREE3.Float32BufferAttribute(uvs,2));geo.setIndex(indices);geo.computeVertexNormals();return geo}function makeGridSurface(u0,u1,nu,v0,v1,nv,fn,skip){const positions=[];const uvs=[];const indices=[];const idx=(i,j)=>i*(nv+1)+j;for(let i=0;i<=nu;i++){const u=lerpVal(u0,u1,i/nu);for(let j=0;j<=nv;j++){const v=lerpVal(v0,v1,j/nv);const p=fn(u,v);positions.push(p.x,p.y,p.z);uvs.push(i/nu,j/nv)}}for(let i=0;i<nu;i++){for(let j=0;j<nv;j++){const uc=lerpVal(u0,u1,(i+.5)/nu);const vc=lerpVal(v0,v1,(j+.5)/nv);if(skip&&skip(uc,vc))continue;const a=idx(i,j);const b=idx(i+1,j);const c=idx(i+1,j+1);const d=idx(i,j+1);indices.push(a,d,b,b,d,c)}}const geo=new THREE3.BufferGeometry;geo.setAttribute("position",new THREE3.Float32BufferAttribute(positions,3));geo.setAttribute("uv",new THREE3.Float32BufferAttribute(uvs,2));geo.setIndex(indices);geo.computeVertexNormals();return geo}function lerpVal(a,b,t){return a+(b-a)*t}function foilSection(chord,thickness,segments=14){const half=f=>{const poly=.2969*Math.sqrt(Math.max(f,0))-.126*f-.3516*f*f+.2843*f*f*f-.1015*f*f*f*f;return thickness/2*(poly/.12)};const pts=[];for(let k=0;k<=segments;k++){const f=k/segments;pts.push(new THREE3.Vector3(chord*(.5-f),0,half(f)))}for(let k=segments-1;k>=1;k--){const f=k/segments;pts.push(new THREE3.Vector3(chord*(.5-f),0,-half(f)))}return pts}function plateFromFootprint(points,thickness){const shape=new THREE3.Shape;shape.moveTo(points[0][0],points[0][1]);for(let i=1;i<points.length;i++)shape.lineTo(points[i][0],points[i][1]);shape.closePath();const geo=new THREE3.ExtrudeGeometry(shape,{depth:thickness,bevelEnabled:false});geo.rotateX(Math.PI/2);geo.computeVertexNormals();return geo}function panelFromSection(outline,thickness,holes=[]){const shape=new THREE3.Shape;shape.moveTo(outline[0][0],outline[0][1]);for(let i=1;i<outline.length;i++)shape.lineTo(outline[i][0],outline[i][1]);shape.closePath();for(const h of holes){const path=new THREE3.Path;path.moveTo(h.z0,h.y0);path.lineTo(h.z1,h.y0);path.lineTo(h.z1,h.y1);path.lineTo(h.z0,h.y1);path.closePath();shape.holes.push(path)}const geo=new THREE3.ExtrudeGeometry(shape,{depth:thickness,bevelEnabled:false});geo.translate(0,0,-thickness/2);geo.rotateY(-Math.PI/2);geo.computeVertexNormals();return geo}function cylinderBetween(a,b,radius,segments=10,radiusTop){const dir=new THREE3.Vector3().subVectors(b,a);const len=dir.length();const geo=new THREE3.CylinderGeometry(radiusTop??radius,radius,len,segments,1);const mesh=new THREE3.Mesh(geo);mesh.position.copy(a).add(b).multiplyScalar(.5);mesh.quaternion.setFromUnitVectors(new THREE3.Vector3(0,1,0),dir.normalize());mesh.castShadow=true;mesh.receiveShadow=true;return mesh}var Hull=class extends THREE4.Group{constructor(cfg,mats){super();__publicField(this,"profile");this.profile=new HullProfile(cfg);const d=DETAIL[cfg.detailLevel];const stations=[];const N=d.stations;for(let i=0;i<N;i++){const t=i/(N-1);const tt=Math.pow(t,1.04);stations.push(this.profile.section(tt,d.sidePts))}const shellGeo=loftSections(stations,{capStart:true,capEnd:true,closed:false});const shell=tagMesh(new THREE4.Mesh(shellGeo,mats.hull),"hull","boat_hull_shell");this.add(shell);const stripeTop=[];const stripeBottom=[];const stripeTopS=[];const stripeBottomS=[];for(let i=0;i<N;i++){const t=Math.pow(i/(N-1),1.04);if(t<.03||t>.985)continue;const p=this.profile;const targetY=.08;const hf=(targetY-p.bottomY(t))/Math.max(.001,p.deckEdgeY(t)-p.bottomY(t));const x=p.x(t)+p.rakeX(t,hf);const w=p.halfWidthAt(t,targetY);if(w<.05)continue;const pp=new THREE4.Vector3(x,targetY,-w);const ps=new THREE4.Vector3(x,targetY,w);stripeTop.push(pp.clone().add(new THREE4.Vector3(0,.028,-.018)));stripeBottom.push(pp.clone().add(new THREE4.Vector3(0,-.028,-.018)));stripeTopS.push(ps.clone().add(new THREE4.Vector3(0,.028,.018)));stripeBottomS.push(ps.clone().add(new THREE4.Vector3(0,-.028,.018)))}const stripeP=tagMesh(new THREE4.Mesh(makeRibbon(stripeTop,stripeBottom),mats.stripe),"hull","boat_hull_bootstripe_port");const stripeS=tagMesh(new THREE4.Mesh(makeRibbon(stripeTopS,stripeBottomS,true),mats.stripe),"hull","boat_hull_bootstripe_starboard");stripeP.material=mats.stripe;stripeS.material=mats.stripe;this.add(stripeP,stripeS);const railPtsP=[];const railPtsS=[];for(let i=1;i<N-1;i++){const t=Math.pow(i/(N-1),1.04);const edge=this.profile.deckEdgeY(t);const b=this.profile.halfBeam(t);railPtsP.push(new THREE4.Vector3(this.profile.x(t)+this.profile.rakeX(t,1)*.92,edge+.02,-b-.015));railPtsS.push(new THREE4.Vector3(this.profile.x(t)+this.profile.rakeX(t,1)*.92,edge+.02,b+.015))}this.add(tagMesh(new THREE4.Mesh(makeTube(railPtsP,.022,40,6),mats.rubber),"hull","boat_hull_rubrail_port"),tagMesh(new THREE4.Mesh(makeTube(railPtsS,.022,40,6),mats.rubber),"hull","boat_hull_rubrail_starboard"));tag(this,"hull","boat_hull")}};const THREE5=THREE_;var COCKPIT={t0:.035,t1:.2,qSide:.58,floorT0:.055,floorT1:.185,floorQ:.52,depth:.62};var Deck=class extends THREE5.Group{constructor(cfg,mats){super();__publicField(this,"profile");this.profile=new HullProfile(cfg);const d=DETAIL[cfg.detailLevel];const p=this.profile;const deckGeo=makeGridSurface(0,1,d.deckX,-1,1,22,(t,q)=>p.deckPoint(t,q),(t,q)=>t>COCKPIT.t0&&t<COCKPIT.t1&&Math.abs(q)<COCKPIT.qSide+.02);const deck=tagMesh(new THREE5.Mesh(deckGeo,mats.deckTeak),"deck","boat_deck_surface");this.add(deck);const soleY=t=>p.deckEdgeY(t)-COCKPIT.depth;const soleGeo=makeGridSurface(COCKPIT.floorT0,COCKPIT.floorT1,12,-COCKPIT.floorQ,COCKPIT.floorQ,8,(t,q)=>new THREE5.Vector3(p.x(t),soleY(t)+.02+.02*(1-q*q),q*p.halfBeam(t)*.965));const sole=tagMesh(new THREE5.Mesh(soleGeo,mats.deckTeakDark),"deck","boat_deck_cockpit_sole");this.add(sole);const sideTopP=[];const sideBotP=[];const sideTopS=[];const sideBotS=[];const n=14;for(let i=0;i<=n;i++){const t=COCKPIT.t0+(COCKPIT.t1-COCKPIT.t0)*i/n;const b=p.halfBeam(t)*.965;const top=p.deckPoint(t,-COCKPIT.qSide);sideTopP.push(top);sideBotP.push(new THREE5.Vector3(p.x(t),soleY(t),-COCKPIT.floorQ*b/Math.max(.001,COCKPIT.qSide)));const topS=p.deckPoint(t,COCKPIT.qSide);sideTopS.push(topS);sideBotS.push(new THREE5.Vector3(p.x(t),soleY(t),COCKPIT.floorQ*b/Math.max(.001,COCKPIT.qSide)))}sideBotP.forEach((v,i)=>{v.z=-COCKPIT.floorQ*p.halfBeam(COCKPIT.t0+(COCKPIT.t1-COCKPIT.t0)*i/n)*.965});sideBotS.forEach((v,i)=>{v.z=COCKPIT.floorQ*p.halfBeam(COCKPIT.t0+(COCKPIT.t1-COCKPIT.t0)*i/n)*.965});const wallP=tagMesh(new THREE5.Mesh(makeRibbon(sideTopP,sideBotP),mats.hull),"deck","boat_deck_cockpit_wall_port");const wallS=tagMesh(new THREE5.Mesh(makeRibbon(sideTopS,sideBotS,true),mats.hull),"deck","boat_deck_cockpit_wall_starboard");this.add(wallP,wallS);const endWall=(tTop,tBot,flip,name,gap=0)=>{const ranges=gap>0?[[-COCKPIT.qSide,-gap],[gap,COCKPIT.qSide]]:[[-COCKPIT.qSide,COCKPIT.qSide]];ranges.forEach(([q0,q1],ri)=>{const top=[];const bot=[];for(let i=0;i<=8;i++){const q=q0+(q1-q0)*i/8;top.push(p.deckPoint(tTop,q));const z=q*(COCKPIT.floorQ/COCKPIT.qSide)*p.halfBeam(tBot)*.965;bot.push(new THREE5.Vector3(p.x(tBot),soleY(tBot),z))}this.add(tagMesh(new THREE5.Mesh(makeRibbon(top,bot,flip),mats.hull),"deck",ranges.length>1?`${name}_${ri===0?"port":"starboard"}`:name))})};endWall(COCKPIT.t1,COCKPIT.floorT1,false,"boat_deck_cockpit_wall_forward",.3);endWall(COCKPIT.t0,COCKPIT.floorT0,true,"boat_deck_cockpit_wall_aft");tag(this,"deck","boat_deck")}};const THREE6=THREE_;var T0=.2;var T1=.5;var norm=t=>Math.min(1,Math.max(0,(t-T0)/(T1-T0)));var trunkBaseY=(p,t)=>p.deckPoint(t,0).y-.03;var trunkHeight=t=>.5+.2*Math.pow(Math.sin(Math.PI*norm(t)),.85);function cabinHalfW(p,t){return(.3+.56*Math.pow(Math.sin(Math.PI*norm(t)),.62))*p.sz}var CORNER_R=.15;function cabinRoofY(p,t){return cabinRoofYAt(p,t,0)}function cabinRoofYAt(p,t,z){const roofHalf=Math.max(.05,cabinHalfW(p,t)-CORNER_R);const q=Math.min(1,Math.abs(z)/roofHalf);return trunkBaseY(p,t)+trunkHeight(t)-.02+.05*(1-q*q)}var Cabin=class extends THREE6.Group{constructor(cfg,mats){super();__publicField(this,"profile");this.profile=new HullProfile(cfg);const p=this.profile;const d=DETAIL[cfg.detailLevel];const halfW=t=>cabinHalfW(p,t);const baseY=t=>trunkBaseY(p,t);const height=trunkHeight;const stations=[];const N=Math.max(16,Math.round(d.stations*.55));for(let i=0;i<N;i++){const t=T0+(T1-T0)*(i/(N-1));const hw=halfW(t);const y0=baseY(t);const h=height(t);const pts=[];const add=(z,y)=>pts.push(new THREE6.Vector3(p.x(t),y0+y,z));add(-hw,-.04);add(-hw*.995,.4);const r=CORNER_R;for(let k=1;k<=3;k++){const a=Math.PI-Math.PI/2*(k/3);add(-hw+r+r*Math.cos(a),.4+r*Math.sin(a))}const roofHalf=hw-r;for(let k=1;k<=6;k++){const q=-1+2*k/6;add(q*roofHalf,h-.02+.05*(1-q*q))}for(let k=1;k<=3;k++){const a=Math.PI/2-Math.PI/2*(k/3);add(hw-r+r*Math.cos(a),.4+r*Math.sin(a))}add(hw*.995,.4);add(hw,-.04);for(let k=1;k<=3;k++){const q=1-2*k/3;add(q*hw,-.06)}stations.push(pts)}const trunk=tagMesh(new THREE6.Mesh(loftSections(stations),mats.cabinWhite),"cabin","boat_cabin_trunk");this.add(trunk);const sideGlass=(side,name)=>{const top=[];const bot=[];const n=18;for(let i=0;i<=n;i++){const t=.24+(.46-.24)*(i/n);const hw=halfW(t);const y0=baseY(t);const z=side*(hw*.995+.015);const x=p.x(t);top.push(new THREE6.Vector3(x,y0+.42,z));bot.push(new THREE6.Vector3(x,y0+.16,z))}const mesh=tagMesh(new THREE6.Mesh(makeRibbon(top,bot,side<0),mats.glass),"cabin",name);mesh.castShadow=false;return mesh};this.add(sideGlass(-1,"boat_cabin_window_port"));this.add(sideGlass(1,"boat_cabin_window_starboard"));for(const t of[.3,.38,.46]){for(const side of[-1,1]){const hw=halfW(t);const y0=baseY(t);const mullion=new THREE6.Mesh(new THREE6.BoxGeometry(.035,.3,.03),mats.cabinWhite);mullion.position.set(p.x(t),y0+.29,side*(hw*.995+.02));tagMesh(mullion,"cabin","boat_cabin_mullion");this.add(mullion)}}{const top=[];const bot=[];const t=.5;for(let i=0;i<=10;i++){const q=-.72+1.44*i/10;const z=q*halfW(t);const y0=baseY(t);top.push(new THREE6.Vector3(p.x(t)+.05,y0+.47-.02*Math.abs(q),z*.95));bot.push(new THREE6.Vector3(p.x(t)+.13,y0+.17-.05*Math.abs(q),z*.8))}const ws=tagMesh(new THREE6.Mesh(makeRibbon(top,bot,false),mats.glass),"cabin","boat_cabin_windshield");ws.castShadow=false;this.add(ws)}{const t=.205;const top=[];const bot=[];for(let i=0;i<=8;i++){const q=-.55+1.1*i/8;const y0=baseY(T0);const z=q*halfW(T0)*.9;top.push(new THREE6.Vector3(p.x(t)-.03,y0+.46,z));bot.push(new THREE6.Vector3(p.x(t)-.05,y0+.02,z))}const comp=tagMesh(new THREE6.Mesh(makeRibbon(top,bot,true),mats.rubber),"cabin","boat_cabin_companionway");comp.castShadow=false;this.add(comp)}const addHatch=(t,w,depth)=>{const y0=baseY(t)+height(t)+.045;const frame=new THREE6.Mesh(new THREE6.BoxGeometry(depth+.08,.02,w+.08),mats.metalPolished);frame.position.set(p.x(t),y0,0);tagMesh(frame,"cabin","boat_cabin_hatch_frame");const glass=new THREE6.Mesh(new THREE6.BoxGeometry(depth,.024,w),mats.glass);glass.position.set(p.x(t),y0+.005,0);tagMesh(glass,"cabin","boat_cabin_hatch");glass.castShadow=false;this.add(frame,glass)};addHatch(.31,.5*p.sz,.6);addHatch(.4,.5*p.sz,.6);tag(this,"cabin","boat_cabin")}};const THREE7=THREE_;const{RoundedBoxGeometry}=addons_;var Cockpit=class extends THREE7.Group{constructor(cfg,mats){super();__publicField(this,"profile");__publicField(this,"wheels",{port:new THREE7.Group,starboard:new THREE7.Group});this.profile=new HullProfile(cfg);const p=this.profile;const bench=(x,z,w,d,deckY,cushion=true,name="boat_cockpit_seat")=>{const g=new THREE7.Group;const baseH=.3;const base=new THREE7.Mesh(new RoundedBoxGeometry(d,baseH,w,2,.03),mats.cabinWhite);base.position.set(x,deckY+baseH/2,z);tagMesh(base,"cockpit",name);g.add(base);if(cushion){const cu=new THREE7.Mesh(new RoundedBoxGeometry(d*.92,.07,w*.9,2,.04),mats.cushion);cu.position.set(x,deckY+baseH+.035,z);tagMesh(cu,"cockpit",name.replace("seat","cushion"));g.add(cu)}return g};const soleY=t=>p.deckEdgeY(t)-COCKPIT.depth+.02;const bT0=.115;const bT1=COCKPIT.floorT1-.005;const tMid=(bT0+bT1)/2;const xMid=p.x(tMid);const len=p.x(bT1)-p.x(bT0);const benchW=.4;const wellHalf=t=>COCKPIT.floorQ*p.halfBeam(t)*.965;for(const side of[-1,1]){const z=side*(Math.min(wellHalf(bT0),wellHalf(bT1))-benchW/2-.02);const b=bench(xMid,z,benchW,len,soleY(tMid),true,`boat_cockpit_seat_${side<0?"port":"starboard"}`);this.add(b)}{const t=.05;const w=p.halfBeam(t)*1.15;this.add(bench(p.x(t),0,w,.5,p.deckPoint(t,0).y,true,"boat_cockpit_seat_aft"))}{const t=.15;const x=p.x(t);const y=soleY(t);const ped=new THREE7.Mesh(new THREE7.CylinderGeometry(.06,.08,.5,12),mats.metalPolished);ped.position.set(x,y+.28,0);tagMesh(ped,"cockpit","boat_cockpit_table_pedestal");const top=new THREE7.Mesh(new RoundedBoxGeometry(.85,.06,.5,2,.03),mats.deckTeak);top.position.set(x,y+.55,0);tagMesh(top,"cockpit","boat_cockpit_table");this.add(ped,top)}const buildWheel=side=>{const t=.08;const x=p.x(t);const deckY=soleY(t);const z=side*.52*p.sz;const pedestal=new THREE7.Group;tag(pedestal,"cockpit",`boat_${side<0?"port":"starboard"}_wheel_pedestal`);const post=cylinderBetween(new THREE7.Vector3(x+.12,deckY,z),new THREE7.Vector3(x+.08,deckY+.86,z),.05,12);post.material=mats.metalPolished;tagMesh(post,"cockpit","boat_cockpit_wheel_post");pedestal.add(post);const guard=new THREE7.Mesh(new RoundedBoxGeometry(.2,.2,.3,2,.03),mats.metalDark);guard.position.set(x+.08,deckY+.96,z);tagMesh(guard,"cockpit","boat_cockpit_wheel_guard");pedestal.add(guard);const panel=new THREE7.Mesh(new THREE7.BoxGeometry(.02,.14,.24),mats.glass);panel.position.set(x-.03,deckY+.98,z);panel.rotation.z=-.35;tagMesh(panel,"cockpit","boat_cockpit_instrument_panel");pedestal.add(panel);const gimbal=new THREE7.Group;gimbal.position.set(x-.02,deckY+.86,z);gimbal.rotation.set(0,Math.PI/2,0);gimbal.rotateX(-.12);const spin=new THREE7.Group;tag(spin,"cockpit",`boat_${side<0?"port":"starboard"}_wheel`);const rim=new THREE7.Mesh(new THREE7.TorusGeometry(.42,.028,12,40),mats.metalPolished);tagMesh(rim,"cockpit","boat_cockpit_wheel_rim");spin.add(rim);const hub=new THREE7.Mesh(new THREE7.CylinderGeometry(.075,.075,.1,16),mats.metalDark);hub.rotation.x=Math.PI/2;tagMesh(hub,"cockpit","boat_cockpit_wheel_hub");spin.add(hub);for(let k=0;k<8;k++){const a=k/8*Math.PI*2;const spoke=cylinderBetween(new THREE7.Vector3(Math.cos(a)*.08,Math.sin(a)*.08,0),new THREE7.Vector3(Math.cos(a)*.39,Math.sin(a)*.39,0),.012,8);spoke.material=mats.metalPolished;tagMesh(spoke,"cockpit","boat_cockpit_wheel_spoke");spin.add(spoke)}const knob=new THREE7.Mesh(new THREE7.SphereGeometry(.035,12,8),mats.rubber);knob.position.set(.3,.28,.02);spin.add(knob);gimbal.add(spin);pedestal.add(gimbal);this.add(pedestal);if(side<0)this.wheels.port=spin;else this.wheels.starboard=spin};buildWheel(-1);buildWheel(1);tag(this,"cockpit","boat_cockpit")}updateSteering(angle){this.wheels.port.rotation.z=angle;this.wheels.starboard.rotation.z=angle}};const THREE8=THREE_;var Keel=class extends THREE8.Group{constructor(cfg,mats){super();const p=new HullProfile(cfg);const sx=p.sx;const cxRoot=.06*sx;const bulbHalfH=.17;const bulbY=-cfg.draft+bulbHalfH;const rootY=p.bottomY(p.tFromX(cxRoot))+.16;const tipY=Math.min(bulbY+.16,rootY-.3);const N=12;const stations=[];for(let i=0;i<N;i++){const r=i/(N-1);const chord=(2.05*(1-r)+1.02*r)*sx;const thick=(.12*(1-r)+.045*r)*sx;const loop=foilSection(chord,thick,cfg.detailLevel>=2?14:9);const y=rootY+(tipY-rootY)*r;const cx=cxRoot-.26*r*sx;for(const pt of loop){pt.y=y;pt.x+=cx;if(i<2)pt.z*=1+(2-i)*.32}loop.reverse();stations.push(loop)}const fin=tagMesh(new THREE8.Mesh(loftSections(stations),mats.underwater),"keel","boat_keel_fin");this.add(fin);const bulbCx=cxRoot-.2*sx;const bulb=tagMesh(new THREE8.Mesh(new THREE8.SphereGeometry(1,32,20),mats.underwater),"keel","boat_keel_bulb");bulb.scale.set(.74*sx,bulbHalfH,.24*sx);bulb.position.set(bulbCx,bulbY,0);this.add(bulb);const nose=tagMesh(new THREE8.Mesh(new THREE8.SphereGeometry(1,18,10),mats.underwater),"keel","boat_keel_bulb_nose");nose.scale.set(.2*sx,.165,.22*sx);nose.position.set(bulbCx+.62*sx,bulbY,0);const tail=tagMesh(new THREE8.Mesh(new THREE8.SphereGeometry(1,18,10),mats.underwater),"keel","boat_keel_bulb_tail");tail.scale.set(.26*sx,.15,.2*sx);tail.position.set(bulbCx-.6*sx,bulbY,0);this.add(nose,tail);tag(this,"keel","boat_keel")}};const THREE9=THREE_;var Rudder=class extends THREE9.Group{constructor(cfg,mats){super();__publicField(this,"profile");this.profile=new HullProfile(cfg);const sx=this.profile.sx;const cx=this.profile.x(.02)+.12*sx;const topY=this.profile.bottomY(this.profile.tFromX(cx))+.1;const botY=Math.min(-.75*cfg.draft,topY-.5);const N=9;const stations=[];for(let i=0;i<N;i++){const r=i/(N-1);const chord=(.82*(1-r)+.42*r)*sx;const thick=(.085*(1-r)+.03*r)*sx;const loop=foilSection(chord,thick,cfg.detailLevel>=2?12:8);const y=topY+(botY-topY)*r;for(const pt of loop){pt.y=y;pt.x+=cx-.1*r*sx}loop.reverse();stations.push(loop)}const blade=tagMesh(new THREE9.Mesh(loftSections(stations),mats.underwater),"rudder","boat_rudder_blade");this.add(blade);const stock=cylinderBetween(new THREE9.Vector3(cx,topY,0),new THREE9.Vector3(cx,this.profile.deckEdgeY(.02)-.12,0),.045,12);stock.material=mats.metalPolished;tagMesh(stock,"rudder","boat_rudder_stock");this.add(stock);const quadrant=tagMesh(new THREE9.Mesh(new THREE9.CylinderGeometry(.11,.11,.05,16),mats.metalDark),"rudder","boat_rudder_quadrant");quadrant.position.set(cx,this.profile.deckEdgeY(.02)-.2,0);this.add(quadrant);tag(this,"rudder","boat_rudder")}};const THREE10=THREE_;var Mast=class extends THREE10.Group{constructor(cfg,mats,rig){super();const{mastX:mx,mastBaseY,mastHeadY}=rig;const mastGeo=new THREE10.CylinderGeometry(.045,.085,mastHeadY-mastBaseY+.4,18,8);const mast=new THREE10.Mesh(mastGeo,mats.mast);mast.position.set(mx,(mastHeadY+mastBaseY)/2+.1,0);tagMesh(mast,"mast","boat_mast_extrusion");this.add(mast);const boot=new THREE10.Mesh(new THREE10.CylinderGeometry(.17,.2,.34,20),mats.metalDark);boot.position.set(mx,mastBaseY+.08,0);tagMesh(boot,"mast","boat_mast_boot");this.add(boot);const levels=[[mastBaseY+cfg.mastHeight*.46,1.72*cfg.beam/REF_BEAM],[mastBaseY+cfg.mastHeight*.68,1.24*cfg.beam/REF_BEAM]];rig.spreaders=[];levels.forEach(([y,half],i)=>{const x=mx-.06-i*.04;for(const side of[-1,1]){const root=new THREE10.Vector3(x,y,0);const tip=new THREE10.Vector3(x-.32,y+.1,side*half);const strut=cylinderBetween(root,tip,.032,10,.022);strut.material=mats.mast;tagMesh(strut,"mast",`boat_mast_spreader_${i+1}_${side<0?"port":"starboard"}`);this.add(strut);const endCap=new THREE10.Mesh(new THREE10.SphereGeometry(.045,10,8),mats.metalDark);endCap.position.copy(tip);this.add(endCap)}rig.spreaders.push({y,halfWidth:half,x})});const head=mastHeadY;const crane=new THREE10.Mesh(new THREE10.BoxGeometry(.5,.1,.18),mats.mast);crane.position.set(mx-.12,head+.05,0);tagMesh(crane,"mast","boat_mast_crane");this.add(crane);const platform=new THREE10.Mesh(new THREE10.CylinderGeometry(.06,.09,.3,12),mats.metalDark);platform.position.set(mx,head+.28,0);tagMesh(platform,"mast","boat_mast_platform");this.add(platform);const antenna=cylinderBetween(new THREE10.Vector3(mx,head+.4,0),new THREE10.Vector3(mx,head+1.05,0),.012,8);antenna.material=mats.metalDark;tagMesh(antenna,"mast","boat_mast_antenna");this.add(antenna);const windex=cylinderBetween(new THREE10.Vector3(mx-.28,head+.86,0),new THREE10.Vector3(mx+.28,head+.86,0),.008,6);windex.material=mats.metalDark;tagMesh(windex,"mast","boat_mast_windex");this.add(windex);const navLight=new THREE10.Mesh(new THREE10.SphereGeometry(.05,12,8),mats.metalPolished);navLight.position.set(mx+.02,head-.35,.09);this.add(navLight);const goose=new THREE10.Mesh(new THREE10.BoxGeometry(.16,.18,.2),mats.metalDark);goose.position.set(mx-.1,rig.boomY,0);tagMesh(goose,"mast","boat_mast_gooseneck");this.add(goose);tag(this,"mast","boat_mast")}};const THREE11=THREE_;function mainsheetX(cfg,mastX){return mastX-cfg.boomLength+cfg.boomLength*.34}var Boom=class extends THREE11.Group{constructor(cfg,mats,rig){super();const{mastX,boomY,boomEndX}=rig;const fwdX=mastX-.1;const len=fwdX-boomEndX;const geo=new THREE11.CylinderGeometry(.05,.072,len,16,4);const boom=new THREE11.Mesh(geo,mats.mast);boom.rotation.z=Math.PI/2;boom.position.set((fwdX+boomEndX)/2,boomY,0);tagMesh(boom,"boom","boat_boom_extrusion");this.add(boom);const jaw=new THREE11.Mesh(new THREE11.BoxGeometry(.12,.14,.16),mats.metalDark);jaw.position.set(fwdX-.06,boomY,0);tagMesh(jaw,"boom","boat_boom_jaw");this.add(jaw);const endCap=new THREE11.Mesh(new THREE11.CylinderGeometry(.075,.075,.12,14),mats.metalDark);endCap.rotation.z=Math.PI/2;endCap.position.set(boomEndX,boomY,0);tagMesh(endCap,"boom","boat_boom_endcap");this.add(endCap);const bail=new THREE11.Mesh(new THREE11.TorusGeometry(.05,.01,8,16),mats.metalPolished);bail.rotation.y=Math.PI/2;bail.position.set(mainsheetX(cfg,mastX),boomY-.08,0);this.add(bail);tag(this,"boom","boat_boom")}};const THREE12=THREE_;const{mergeGeometries}=addons_;var Rigging=class extends THREE12.Group{constructor(cfg,mats,rig,tack){super();__publicField(this,"profile");this.profile=new HullProfile(cfg);const d=DETAIL[cfg.detailLevel];const p=this.profile;const segs=d.tubeSegments;const rad=d.cableRadial;const cable=(pts,r,name,mat=mats.rigging)=>{const geo=Array.isArray(pts)?makeTube(pts,r,segs*2,rad):pts;const mesh=tagMesh(new THREE12.Mesh(geo,mat),"rigging",name);mesh.castShadow=false;this.add(mesh);return mesh};cable([tack.clone(),rig.forestayHead.clone()],.014,"boat_forestay");const wire=(pts,r)=>{const spans=[];for(let i=0;i<pts.length-1;i++)spans.push(makeTube([pts[i],pts[i+1]],r,segs,rad));return mergeGeometries(spans)};const sternY=p.deckEdgeY(.02)+.72;const sternX=p.x(.02)-.1;const split=rig.backstayHead.clone().lerp(new THREE12.Vector3(sternX,sternY,0),.72);cable([rig.backstayHead.clone(),split],.013,"boat_backstay_upper");for(const side of[-1,1]){const tail=new THREE12.Vector3(sternX,sternY,side*.85*p.sz);cable([split,tail],.011,`boat_backstay_lower_${side<0?"port":"starboard"}`)}const deckY=p.deckEdgeY(cfg.mastStation);for(const side of[-1,1]){const sName=side<0?"port":"starboard";const[sp1,sp2]=rig.spreaders;const chain=new THREE12.Vector3(rig.mastX-.85*p.sx,deckY+.06,side*1.5*p.sz);const tip1=new THREE12.Vector3(sp1.x,sp1.y+.1,side*sp1.halfWidth);const tip2=new THREE12.Vector3(sp2.x,sp2.y+.1,side*sp2.halfWidth);cable(wire([chain,tip1,tip2,new THREE12.Vector3(rig.mastX,rig.mastHeadY-.3,0)],.015),.015,`boat_${sName}_cap_shroud`);const fwd=new THREE12.Vector3(rig.mastX+.85*p.sx,deckY+.06,side*1.42*p.sz);const aft=new THREE12.Vector3(rig.mastX-1.35*p.sx,deckY+.06,side*1.42*p.sz);cable([fwd,new THREE12.Vector3(sp1.x,sp1.y-.55,0)],.012,`boat_${sName}_forward_lower_shroud`);cable([aft,new THREE12.Vector3(sp1.x,sp1.y-.9,0)],.012,`boat_${sName}_aft_lower_shroud`)}const bail=new THREE12.Vector3(mainsheetX(cfg,rig.mastX),rig.boomY-.08,0);const traveler=new THREE12.Vector3(bail.x,cabinRoofY(p,p.tFromX(bail.x))+.1,0);const mid=bail.clone().lerp(traveler,.5);mid.y-=.18;cable([bail,mid,traveler],.012,"boat_mainsheet",mats.rope);cable([new THREE12.Vector3(rig.mastX-1.5*cfg.boomLength/5,rig.boomY-.05,0),new THREE12.Vector3(rig.mastX+.02,deckY+.32,.1)],.014,"boat_boom_vang",mats.metalDark);const clew=rig.jibClew.clone();const winchT=.22;for(const side of[-1,1]){const winch=new THREE12.Vector3(p.x(winchT),p.deckPoint(winchT,0).y+.18,side*1.02*p.sz);const sag=clew.clone().lerp(winch,.5);sag.y-=.18;cable([clew,sag,winch],.009,`boat_jib_sheet_${side<0?"port":"starboard"}`,mats.rope)}for(const fx of[-2.2,-3.2].map(f=>f*cfg.boomLength/5)){for(const side of[-1,1]){cable([new THREE12.Vector3(rig.mastX+.05,rig.boomY+3.6,side*.08),new THREE12.Vector3(rig.mastX+fx-.4,rig.boomY+.3,side*.5),new THREE12.Vector3(rig.mastX+fx-.7,rig.boomY,side*.12)],.005,`boat_lazyjack_${fx}_${side<0?"port":"starboard"}`,mats.rope)}}tag(this,"rigging","boat_rigging")}};const THREE13=THREE_;var ROACH=.56;var roachAt=v=>ROACH*Math.sin(Math.PI*Math.pow(v,.92))*(1-.25*v);var MainSail=class extends THREE13.Group{constructor(cfg,mats,rig){super();__publicField(this,"sailPivot",new THREE13.Group);const d=DETAIL[cfg.detailLevel];const{mastX:mx,boomY,mastHeadY}=rig;const tackY=boomY+.05;const headY=mastHeadY-.85;const clewY=boomY+.16;const clewChord=cfg.boomLength-.22;this.position.set(mx,0,0);tag(this,"main_sail","boat_main_sail");const geo=makeGridSurface(0,1,d.sailU,0,1,d.sailV,(u,v)=>{const luffX=-.1;const chord=clewChord*Math.pow(1-v,1.02);const roach=roachAt(v);const leechX=-(chord+roach);const leechY=clewY+(headY-clewY)*v-roach*.12;const luffY=tackY+(headY-tackY)*v;const x=luffX+(leechX-luffX)*u;const y=luffY+(leechY-luffY)*u+.015*Math.sin(Math.PI*u)*(1-v);const footLift=1-Math.pow(1-v,1.5);const depth=.3*(1-.45*v)+.03;const z=depth*Math.sin(Math.PI*u)*footLift;return new THREE13.Vector3(x,y,z)});const cloth=tagMesh(new THREE13.Mesh(geo,mats.sail),"main_sail","boat_main_sail_cloth");cloth.castShadow=true;this.sailPivot.add(cloth);const leechPts=[];for(let i=0;i<=24;i++){const v=i/24;const chord=clewChord*Math.pow(1-v,1.02);const roach=roachAt(v);leechPts.push(new THREE13.Vector3(-(chord+roach),clewY+(headY-clewY)*v-roach*.12,.02))}const line=tagMesh(new THREE13.Mesh(makeTube(leechPts,.012,24,5),mats.rope),"main_sail","boat_main_sail_leech_line");line.castShadow=false;this.sailPivot.add(line);for(const v of[.32,.5,.66,.8]){const chord=clewChord*Math.pow(1-v,1.02);const roach=roachAt(v);const leechX=-(chord+roach);const y=clewY+(headY-clewY)*v-roach*.12;const innerZ=.16*(1-v)+.03;const batten=tagMesh(new THREE13.Mesh(makeTube([new THREE13.Vector3(leechX+.8,y,innerZ),new THREE13.Vector3(leechX-.02,y,.02)],.009,4,4),mats.rope),"main_sail","boat_main_sail_batten");batten.castShadow=false;this.sailPivot.add(batten)}this.add(this.sailPivot)}updateSails(time,strength){this.sailPivot.rotation.y=.012*Math.sin(time*.7)*strength}};var Jib=class extends THREE13.Group{constructor(cfg,mats,rig,tack){super();__publicField(this,"sailPivot",new THREE13.Group);const d=DETAIL[cfg.detailLevel];const head=rig.forestayHead.clone().lerp(tack,.4/rig.forestayHead.distanceTo(tack));const clew=rig.jibClew.clone();this.position.copy(tack);tag(this,"jib","boat_jib");const H=head.clone().sub(tack);const C=clew.clone().sub(tack);const geo=makeGridSurface(0,1,d.sailV,0,1,d.sailU,(s,w)=>{const luff=H.clone().multiplyScalar(s);const leechEdge=C.clone().lerp(H,s);const p=luff.lerp(leechEdge,w);const belly=.5*Math.sin(Math.PI*w)*Math.min(1,s*1.25)*(1-.3*s);p.z+=belly;p.y+=.04*Math.sin(Math.PI*w)*(1-s);return p});const cloth=tagMesh(new THREE13.Mesh(geo,mats.sailJib),"jib","boat_jib_cloth");this.sailPivot.add(cloth);const leechPts=[];const footPts=[];for(let i=0;i<=24;i++){const s=i/24;leechPts.push(C.clone().lerp(H,s));footPts.push(C.clone().multiplyScalar(s))}const leechLine=tagMesh(new THREE13.Mesh(makeTube(leechPts,.011,24,5),mats.rope),"jib","boat_jib_leech_line");leechLine.castShadow=false;const footLine=tagMesh(new THREE13.Mesh(makeTube(footPts,.011,24,5),mats.rope),"jib","boat_jib_foot_line");footLine.castShadow=false;this.sailPivot.add(leechLine,footLine);for(const s of[.35,.6,.82]){const p=H.clone().multiplyScalar(s);const tell=tagMesh(new THREE13.Mesh(makeTube([p.clone(),p.clone().add(new THREE13.Vector3(.05,-.28,.05))],.004,3,4),mats.rope),"jib","boat_jib_telltale");tell.castShadow=false;this.sailPivot.add(tell)}this.add(this.sailPivot)}updateSails(time,strength){this.sailPivot.rotation.y=.02*Math.sin(time*.55+1.2)*strength}};const THREE14=THREE_;const{RoundedBoxGeometry:RoundedBoxGeometry2}=addons_;var DeckEquipment=class extends THREE14.Group{constructor(cfg,mats){super();__publicField(this,"profile");this.profile=new HullProfile(cfg);const p=this.profile;const d=DETAIL[cfg.detailLevel];const railH=.72;const tPositions=[];for(let t=.07;t<=.95;t+=d.railSpacing/cfg.length)tPositions.push(Math.min(.95,t));tPositions.push(.95);const tipAt=(t,side)=>{const b=p.halfBeam(t)*.99;return new THREE14.Vector3(p.x(t)+p.rakeX(t,1)*.9,p.deckEdgeY(t)+railH,side*b)};const baseAt=(t,side)=>{const b=p.halfBeam(t)*.99;return new THREE14.Vector3(p.x(t)+p.rakeX(t,1)*.9,p.deckEdgeY(t)-.02,side*b)};const stGeo=new THREE14.CylinderGeometry(.016,.016,railH,8);const nSt=tPositions.length*2+2;const stanchions=new THREE14.InstancedMesh(stGeo,mats.metalPolished,nSt);const m4=new THREE14.Matrix4;let inst=0;for(const t of tPositions){for(const side of[-1,1]){const base=baseAt(t,side);m4.makeTranslation(base.x,base.y+railH/2,base.z);stanchions.setMatrixAt(inst++,m4)}}const bowC=new THREE14.Vector3(p.x(.985)+p.rakeX(.985,1)+.32,p.deckEdgeY(.985)-.02,0);const sternC=new THREE14.Vector3(p.x(.015)-.32,p.deckEdgeY(.015)-.02,0);m4.makeTranslation(bowC.x,bowC.y+railH/2,bowC.z);stanchions.setMatrixAt(inst++,m4);m4.makeTranslation(sternC.x,sternC.y+railH/2,sternC.z);stanchions.setMatrixAt(inst++,m4);stanchions.instanceMatrix.needsUpdate=true;stanchions.castShadow=true;tag(stanchions,"deck_equipment","boat_rail_stanchions");this.add(stanchions);for(const side of[-1,1]){const pts=tPositions.map(t=>tipAt(t,side));const rail=tagMesh(new THREE14.Mesh(makeTube(pts,.017,60,6),mats.metalPolished),"deck_equipment",`boat_lifeline_${side<0?"port":"starboard"}`);rail.castShadow=false;this.add(rail)}const bowTop=bowC.clone();bowTop.y+=railH;const sternTop=sternC.clone();sternTop.y+=railH;const pulpit=tagMesh(new THREE14.Mesh(makeTube([tipAt(.95,-1),bowTop,tipAt(.95,1)],.019,24,6),mats.metalPolished),"deck_equipment","boat_bow_pulpit");const pushpit=tagMesh(new THREE14.Mesh(makeTube([tipAt(tPositions[0],-1),sternTop,tipAt(tPositions[0],1)],.019,24,6),mats.metalPolished),"deck_equipment","boat_stern_pushpit");pulpit.castShadow=pushpit.castShadow=false;this.add(pulpit,pushpit);const addHatch=(t,sx,sz)=>{const c=p.deckPoint(t,0);const frame=new THREE14.Mesh(new RoundedBoxGeometry2(sx+.09,.025,sz+.09,2,.02),mats.metalPolished);frame.position.set(c.x,c.y+.012,0);tagMesh(frame,"deck_equipment","boat_deck_hatch_frame");const glass=new THREE14.Mesh(new RoundedBoxGeometry2(sx,.03,sz,2,.015),mats.glass);glass.position.set(c.x,c.y+.02,0);tagMesh(glass,"deck_equipment","boat_deck_hatch");glass.castShadow=false;this.add(frame,glass)};addHatch(.72,.62,.52);addHatch(.85,.58,.48);addHatch(.94,.4,.36);const addWinch=(x,y,z,name)=>{const g=new THREE14.Group;const base=new THREE14.Mesh(new THREE14.CylinderGeometry(.1,.11,.07,18),mats.metalDark);base.position.y=.035;const drum=new THREE14.Mesh(new THREE14.CylinderGeometry(.075,.085,.14,18),mats.metalDark);drum.position.y=.12;const cap=new THREE14.Mesh(new THREE14.CylinderGeometry(.082,.082,.02,18),mats.metalPolished);cap.position.y=.2;g.add(base,drum,cap);g.position.set(x,y,z);tag(g,"deck_equipment",name);g.traverse(o=>{if(o.isMesh){o.castShadow=true}});this.add(g)};const mastT=cfg.mastStation;const deckMast=p.deckPoint(mastT,0).y;{const c=p.deckPoint(mastT,0);const pad=new THREE14.Mesh(new RoundedBoxGeometry2(1.15,.05,1.05,2,.03),mats.cabinWhite);pad.position.set(c.x-.1,c.y+.01,0);tagMesh(pad,"deck_equipment","boat_deck_mast_pad");this.add(pad)}addWinch(p.x(.22),p.deckPoint(.22,0).y,1*p.sz,"boat_winch_cockpit_starboard");addWinch(p.x(.22),p.deckPoint(.22,0).y,-1*p.sz,"boat_winch_cockpit_port");addWinch(p.x(mastT-.08),deckMast,1.02*p.sz,"boat_winch_mast_starboard");addWinch(p.x(mastT-.08),deckMast,-1.02*p.sz,"boat_winch_mast_port");const addCleat=(x,y,z,name)=>{const g=new THREE14.Group;const base=new THREE14.Mesh(new THREE14.BoxGeometry(.2,.04,.09),mats.metalPolished);base.position.y=.02;const cross=new THREE14.Mesh(new THREE14.CylinderGeometry(.022,.022,.22,10),mats.metalPolished);cross.rotation.x=Math.PI/2;cross.position.y=.06;g.add(base,cross);g.position.set(x,y,z);tag(g,"deck_equipment",name);g.traverse(o=>{if(o.isMesh)o.castShadow=true});this.add(g)};addCleat(p.x(.965),p.deckPoint(.965,0).y,.32*p.sz,"boat_cleat_bow_starboard");addCleat(p.x(.965),p.deckPoint(.965,0).y,-.32*p.sz,"boat_cleat_bow_port");addCleat(p.x(.03),p.deckPoint(.03,0).y,1.15*p.sz,"boat_cleat_stern_starboard");addCleat(p.x(.03),p.deckPoint(.03,0).y,-1.15*p.sz,"boat_cleat_stern_port");{const tip=p.deckPoint(.99,0);const roller=new THREE14.Mesh(new THREE14.CylinderGeometry(.05,.05,.18,12),mats.metalPolished);roller.rotation.x=Math.PI/2;roller.position.set(tip.x+.28,tip.y+.12,0);tagMesh(roller,"deck_equipment","boat_anchor_roller");const stock=new THREE14.Mesh(new THREE14.BoxGeometry(.35,.05,.12),mats.metalDark);stock.position.set(tip.x+.42,tip.y-.02,0);tagMesh(stock,"deck_equipment","boat_anchor");const shank=cylinderBetween(new THREE14.Vector3(tip.x+.18,tip.y+.05,0),new THREE14.Vector3(tip.x+.46,tip.y-.02,0),.02,8);shank.material=mats.metalDark;tagMesh(shank,"deck_equipment","boat_anchor_shank");this.add(roller,stock,shank)}for(const side of[-1,1]){const ts=[.28,.36,.44];const posts=[];for(const t of ts){const z=side*.42*p.sz;const roofY=cabinRoofYAt(p,t,z);const base=new THREE14.Mesh(new THREE14.CylinderGeometry(.014,.014,.09,8),mats.metalPolished);base.position.set(p.x(t),roofY+.045,z);tagMesh(base,"deck_equipment",`boat_handrail_post_${side<0?"port":"starboard"}`);this.add(base);posts.push(new THREE14.Vector3(p.x(t),roofY+.1,z))}const rail=tagMesh(new THREE14.Mesh(makeTube(posts,.016,12,6),mats.metalPolished),"deck_equipment",`boat_handrail_${side<0?"port":"starboard"}`);rail.castShadow=false;this.add(rail)}for(const side of[-1,1]){for(const t of[.12,.18,.235]){const y=p.deckEdgeY(t)-.82;const hf=(y-p.bottomY(t))/Math.max(.001,p.deckEdgeY(t)-p.bottomY(t));const pt=new THREE14.Vector3(p.x(t)+p.rakeX(t,hf),y,side*p.halfWidthAt(t,y));const win=new THREE14.Mesh(new RoundedBoxGeometry2(.34,.15,.03,2,.04),mats.glass);win.position.set(pt.x,pt.y,pt.z+side*.015);win.rotation.y=0;tagMesh(win,"deck_equipment",`boat_portlight_${side<0?"port":"starboard"}`);win.castShadow=false;this.add(win)}}{const t=.02;const y=.3;const x=p.x(t)-.45;const plat=new THREE14.Mesh(new RoundedBoxGeometry2(.78,.08,2.6*p.sz,2,.03),mats.cabinWhite);plat.position.set(x,y,0);tagMesh(plat,"deck_equipment","boat_swim_platform");const teakTop=new THREE14.Mesh(new RoundedBoxGeometry2(.72,.025,2.5*p.sz,2,.02),mats.deckTeak);teakTop.position.set(x,y+.05,0);tagMesh(teakTop,"deck_equipment","boat_swim_platform_teak");this.add(plat,teakTop)}{const x=mainsheetX(cfg,p.x(cfg.mastStation));const y=cabinRoofY(p,p.tFromX(x))+.03;const track=cylinderBetween(new THREE14.Vector3(x,y,-.35*p.sz),new THREE14.Vector3(x,y,.35*p.sz),.02,10);track.material=mats.metalPolished;tagMesh(track,"deck_equipment","boat_traveler_track");const car=new THREE14.Mesh(new THREE14.BoxGeometry(.12,.07,.16),mats.metalDark);car.position.set(x,y+.03,0);tagMesh(car,"deck_equipment","boat_traveler_car");this.add(track,car)}tag(this,"deck_equipment","boat_deck_equipment")}};const THREE15=THREE_;const{RoundedBoxGeometry:RoundedBoxGeometry3}=addons_;var SOLE_TOP=-.28;var Interior=class extends THREE15.Group{constructor(cfg,mats){super();__publicField(this,"profile");this.profile=new HullProfile(cfg);const p=this.profile;const soleY=Math.max(p.deckEdgeY(.5)-1.2,p.bottomY(.5)+.35);const dF=soleY-SOLE_TOP;this.position.y=dF;const sx=p.sx;const sz=p.sz;this.scale.set(sx,1,sz);const dR=p.deckEdgeY(.5)-.45;const wAt=(x,y)=>p.innerHalfWidth(p.tFromX(x*sx),y+dF)/sz;const fwdLimit=(y,w)=>{let x=p.x(.5)/sx;while(x*sx<p.x(1)&&p.halfWidthAt(p.tFromX(x*sx),y+dF)/sz-.04>w)x+=.02;return x-.02};const doorTop=x=>Math.min(p.deckEdgeY(p.tFromX(x*sx))-dF-.15,SOLE_TOP+1.85);const outlineAt=(x,inset)=>p.bulkheadOutline(p.tFromX(x*sx),SOLE_TOP-.02+dF,inset).map(([z,y])=>[z/sz,y]);const box=(sx2,sy,sz2,x,y,z,mat,name,parent=this)=>{const r=Math.max(.004,Math.min(.02,sx2,sy,sz2)*.3);const m=new THREE15.Mesh(new RoundedBoxGeometry3(sx2,sy,sz2,2,r),mat);m.position.set(x,y,z);tagMesh(m,"interior",name);parent.add(m);return m};const plate=(pts,topY,thick,mat,name,parent=this)=>{const m=new THREE15.Mesh(plateFromFootprint(pts,thick),mat);m.position.y=topY;tagMesh(m,"interior",name);parent.add(m);return m};const panel=(x,holes,name)=>{const outline=outlineAt(x,.94);const m=new THREE15.Mesh(panelFromSection(outline,.05,holes.map(h=>({...h,y0:h.y0+dF,y1:h.y1+dF}))),mats.bulkhead);m.position.set(x,-dF,0);tagMesh(m,"interior",name);this.add(m);return m};const cyl=(a,b,r,name,mat=mats.metalPolished,seg=10)=>{const m=cylinderBetween(a,b,r,seg);m.material=mat;tagMesh(m,"interior",name);this.add(m);return m};const soleGroup=new THREE15.Group;tag(soleGroup,"interior","boat_interior_sole");{const x0=-4.85;const x1=Math.min(5.12,fwdLimit(SOLE_TOP-.06,.3));const star=[];const port=[];for(let x=x0;x<=x1+.001;x=x<x1&&x+.42>x1?x1:x+.42){const w=wAt(x,SOLE_TOP-.06)*.98;star.push([x,w]);port.push([x,-w])}plate([...star,...port.reverse()],SOLE_TOP,.06,mats.interiorSole,"boat_interior_sole_planks",soleGroup);plate([[-.15,-.22],[.45,-.22],[.45,.22],[-.15,.22]],SOLE_TOP+.005,.02,mats.rubber,"boat_interior_bilge_hatch",soleGroup);this.add(soleGroup)}const aft=new THREE15.Group;tag(aft,"interior","boat_interior_aft_cabin");{const cockpitSole=p.deckEdgeY(.1)-COCKPIT.depth-dF;const hullBot=p.bottomY(p.tFromX(-4.15*sx))-dF;const baseTop=Math.max(cockpitSole-.7,hullBot+.3);const baseBot=baseTop-.12;const xs=[-5.1,-4.75,-4.45,-4.15];const edge=x=>Math.min(1.28,wAt(x,baseBot)*.95);const star=xs.map(x=>[x,edge(x)]);const port=xs.map(x=>[x,-edge(x)]);const poly=[star[0],...star.slice(1),port[port.length-1],...port.slice(0,-1).reverse()];plate(poly,baseTop,baseTop-baseBot,mats.bulkhead,"boat_interior_aft_berth_base",aft);const cushionPoly=poly.map(([x,z])=>[x,z*.93]);plate(cushionPoly,baseTop+.1,.1,mats.fabricInterior,"boat_interior_aft_berth_mattress",aft);box(.12,.14,.5,-4.98,baseTop+.17,-.42,mats.fabricInterior,"boat_interior_aft_pillow_port",aft);box(.12,.14,.5,-4.98,baseTop+.17,.42,mats.fabricInterior,"boat_interior_aft_pillow_starboard",aft);box(.36,.5,.36,-3.85,baseTop+.13,.95,mats.bulkhead,"boat_interior_aft_locker",aft);this.add(aft)}panel(-3.45,[{z0:-.34,z1:.34,y0:SOLE_TOP+.004,y1:doorTop(-3.45)},{z0:-1.04,z1:-.52,y0:SOLE_TOP+.004,y1:doorTop(-3.45)}],"boat_interior_bulkhead_aft");const comp=new THREE15.Group;tag(comp,"interior","boat_interior_companionway");{const sill=p.deckEdgeY(COCKPIT.t1)-COCKPIT.depth-dF;const rise=(sill-SOLE_TOP)/4;for(let i=0;i<4;i++){const top=sill-i*rise;box(.27,.1,.62,-3.42+i*.26,top-.05,0,mats.interiorWood,`boat_interior_step_${i+1}`,comp)}const midY=(sill+SOLE_TOP)/2;box(1,.16,.05,-3.02,midY,.33,mats.bulkhead,"boat_interior_companion_stringer_starboard",comp);box(1,.16,.05,-3.02,midY,-.33,mats.bulkhead,"boat_interior_companion_stringer_port",comp);const underDeck=p.deckPoint(cfg.mastStation,0).y-.03-dF;const mastXf=p.x(cfg.mastStation)/sx;cyl(new THREE15.Vector3(mastXf,SOLE_TOP,0),new THREE15.Vector3(mastXf,underDeck,0),.045,"boat_interior_compression_post",mats.metalDark,12);this.add(comp)}const galley=new THREE15.Group;tag(galley,"interior","boat_interior_galley");{box(1.32,.9,.86,-2.6,SOLE_TOP+.45,.99,mats.bulkhead,"boat_interior_galley_base",galley);plate([[-3.32,.52],[-1.86,.52],[-1.86,1.46],[-3.32,1.46]],.62,.05,mats.interiorWood,"boat_interior_galley_counter",galley);box(.38,.02,.32,-3,.65,1,mats.metalPolished,"boat_interior_sink_rim",galley);box(.3,.04,.25,-3,.63,1,mats.rubber,"boat_interior_sink_basin",galley);cyl(new THREE15.Vector3(-3,.65,1.18),new THREE15.Vector3(-3,.82,1.18),.014,"boat_interior_faucet_post",mats.metalPolished,8);cyl(new THREE15.Vector3(-3,.82,1.18),new THREE15.Vector3(-3,.8,1.04),.012,"boat_interior_faucet_spout",mats.metalPolished,8);box(.36,.02,.36,-2.32,.645,.99,mats.rubber,"boat_interior_stove_hob",galley);for(const[dx,dz]of[[-.08,-.08],[.08,.08]]){const burner=new THREE15.Mesh(new THREE15.CylinderGeometry(.07,.07,.012,18),mats.metalDark);burner.position.set(-2.32+dx,.66,.99+dz);tagMesh(burner,"interior","boat_interior_stove_burner");galley.add(burner)}box(.52,.42,.03,-2.62,.38,.54,mats.interiorWood,"boat_interior_fridge_door",galley);box(.3,.03,.03,-2.62,.48,.5,mats.metalPolished,"boat_interior_fridge_handle",galley);box(1.2,.04,.05,-2.6,.7,1.42,mats.interiorWood,"boat_interior_galley_fiddle",galley);this.add(galley)}const nav=new THREE15.Group;tag(nav,"interior","boat_interior_nav_station");{box(.86,.71,.5,-2.82,SOLE_TOP+.355,-1.18,mats.bulkhead,"boat_interior_nav_desk_base",nav);plate([[-3.28,-1.42],[-2.36,-1.42],[-2.36,-.92],[-3.28,-.92]],.47,.04,mats.interiorWood,"boat_interior_nav_chart_table",nav);box(.42,.1,.42,-2.5,.13,-.55,mats.fabricInterior,"boat_interior_nav_seat",nav);box(.42,.42,.03,-2.86,.7,-.92,mats.metalDark,"boat_interior_nav_panel",nav);box(.3,.18,.015,-2.86,.75,-.9,mats.screen,"boat_interior_nav_screen",nav);box(.18,.05,.015,-2.86,.59,-.9,mats.rubber,"boat_interior_nav_switchpanel",nav);this.add(nav)}const saloon=new THREE15.Group;tag(saloon,"interior","boat_interior_saloon");{const xs=[-1.7,-1.2,-.7,-.2,.1];const edge=x=>Math.max(.72,Math.min(1.32,wAt(x,.1)-.18));const star=[];const port=[];for(const x of xs){star.push([x,edge(x)]);port.push([x,-edge(x)])}const poly=[...star,...port.reverse()];plate(poly,.1,.38,mats.bulkhead,"boat_interior_settee_base",saloon);const outerS=xs.map(x=>[x,edge(x)-.04]);const innerS=xs.map(x=>[x,.5]).reverse();const outerP=xs.map(x=>[x,-(edge(x)-.04)]);const innerP=xs.map(x=>[x,-.5]).reverse();plate([...outerS,...innerS],.17,.09,mats.fabricInterior,"boat_interior_settee_cushion_starboard",saloon);plate([...outerP,...innerP],.17,.09,mats.fabricInterior,"boat_interior_settee_cushion_port",saloon);for(const side of[-1,1]){const back=box(1.7,.4,.09,-.7,.46,side*1.2,mats.fabricAccent,`boat_interior_settee_backrest_${side<0?"port":"starboard"}`,saloon);back.rotation.x=side*.12;box(1.7,.34,.28,-.7,.16,side*1.16,mats.interiorWood,`boat_interior_settee_locker_${side<0?"port":"starboard"}`,saloon)}plate([[-.5,-.32],[.3,-.32],[.3,.32],[-.5,.32]],.44,.05,mats.interiorWood,"boat_interior_saloon_table",saloon);cyl(new THREE15.Vector3(-.18,SOLE_TOP,0),new THREE15.Vector3(-.18,.42,0),.04,"boat_interior_table_leg",mats.metalPolished,10);this.add(saloon)}const head=new THREE15.Group;tag(head,"interior","boat_interior_head");{panel(1.4,[{z0:-.98,z1:-.52,y0:SOLE_TOP+.004,y1:doorTop(1.4)}],"boat_interior_bulkhead_head_aft");panel(2.75,[{z0:.44,z1:.88,y0:SOLE_TOP+.004,y1:doorTop(2.75)}],"boat_interior_bulkhead_forward");box(1.35,1.1,.04,2.07,SOLE_TOP+.55,.02,mats.bulkhead,"boat_interior_head_partition",head);box(.42,.3,.34,2.2,-.13,-.66,mats.ceramic,"boat_interior_toilet_pedestal",head);const bowl=new THREE15.Mesh(new THREE15.CylinderGeometry(.17,.15,.1,20),mats.ceramic);bowl.position.set(2.2,.06,-.66);tagMesh(bowl,"interior","boat_interior_toilet_bowl");head.add(bowl);box(.34,.025,.3,2.2,.13,-.66,mats.ceramic,"boat_interior_toilet_seat",head);box(.12,.12,.1,2,0,-.66,mats.bulkhead,"boat_interior_toilet_pump",head);box(.46,.76,.36,1.7,SOLE_TOP+.38,-.92,mats.bulkhead,"boat_interior_head_vanity",head);plate([[1.48,-1.14],[1.92,-1.14],[1.92,-.72],[1.48,-.72]],.52,.04,mats.interiorWood,"boat_interior_head_counter",head);box(.24,.03,.2,1.7,.55,-.93,mats.metalPolished,"boat_interior_head_basin",head);cyl(new THREE15.Vector3(1.7,.56,-.8),new THREE15.Vector3(1.7,.7,-.8),.012,"boat_interior_head_tap",mats.metalPolished,8);box(1,1.1,.46,2.08,SOLE_TOP+.55,.76,mats.bulkhead,"boat_interior_hanging_locker",head);box(.9,.98,.02,2.08,SOLE_TOP+.56,.52,mats.interiorWood,"boat_interior_hanging_locker_door",head);cyl(new THREE15.Vector3(1.74,.2,.5),new THREE15.Vector3(1.74,.44,.5),.012,"boat_interior_hanging_locker_handle",mats.metalPolished,8);this.add(head)}const fwd=new THREE15.Group;tag(fwd,"interior","boat_interior_forward_cabin");{const vTop=SOLE_TOP+.6;const vBot=vTop-.2;const vEnd=fwdLimit(vBot,.08);const vxs=[0,.45,.75,1].map(k=>2.9+(vEnd-.1-2.9)*k);const vW=x=>Math.min(.92,wAt(x,vBot)*.95);const basePoly=[...vxs.map(x=>[x,vW(x)]),[vEnd,.02],...vxs.slice().reverse().map(x=>[x,-vW(x)])];plate(basePoly,vTop,vTop-vBot,mats.bulkhead,"boat_interior_vberth_base",fwd);const cushPoly=basePoly.map(([x,z])=>[x,z*.94]);plate(cushPoly,vTop+.12,.1,mats.fabricInterior,"boat_interior_vberth_mattress",fwd);box(vEnd-3,.012,.018,(vEnd+3)/2,vTop+.18,0,mats.fabricAccent,"boat_interior_vberth_seam",fwd);box(.12,.26,.5,3.05,vTop+.28,-.5,mats.fabricInterior,"boat_interior_vberth_pillow_port",fwd);box(.12,.26,.5,3.05,vTop+.28,.5,mats.fabricInterior,"boat_interior_vberth_pillow_starboard",fwd);const shelfY=.32+dR-dF;for(const side of[-1,1]){box(.56,.05,.22,3.35,shelfY,side*.78,mats.interiorWood,`boat_interior_fwd_shelf_${side<0?"port":"starboard"}`,fwd);box(.56,.04,.03,3.35,shelfY+.06,side*.88,mats.interiorWood,`boat_interior_fwd_shelf_fiddle_${side<0?"port":"starboard"}`,fwd)}{const xB=vEnd+.05;const outline=outlineAt(xB,.7);const m=new THREE15.Mesh(panelFromSection(outline,.05),mats.bulkhead);m.position.set(xB,-dF,0);tagMesh(m,"interior","boat_interior_forepeak_bulkhead");fwd.add(m)}this.add(fwd)}const lights=new THREE15.Group;tag(lights,"interior","boat_interior_lighting");{for(const side of[-1,1]){const z=side*.34;const railPts=[new THREE15.Vector3(-1.3,.96,z),new THREE15.Vector3(-.75,.99,z),new THREE15.Vector3(-.2,.96,z)];const rail=new THREE15.Mesh(makeTube(railPts,.018,16,6),mats.metalPolished);tagMesh(rail,"interior",`boat_interior_grabrail_${side<0?"port":"starboard"}`);lights.add(rail);for(const x of[-1.2,-.75,-.3]){cyl(new THREE15.Vector3(x,.98,z),new THREE15.Vector3(x,1.1,z),.01,`boat_interior_grabrail_hanger_${side<0?"port":"starboard"}`,mats.metalPolished,6)}}const fixtures=[[-.4,.7,7,5.2,1.02],[-2.7,.7,3.2,3,.92],[4,.5,3.5,3.2,.6],[-4.7,-.45,2.4,2.6,-.32]];for(const[x,y,intensity,dist,lensY]of fixtures){const lens=new THREE15.Mesh(new THREE15.CylinderGeometry(.09,.09,.025,18),mats.lightLens);lens.position.set(x,lensY,0);tagMesh(lens,"interior","boat_interior_ceiling_light");lights.add(lens);const point=new THREE15.PointLight(16769981,intensity,dist,1.6);point.position.set(x,y,0);point.castShadow=false;lights.add(point)}lights.position.y=dR-dF;this.add(lights)}tag(this,"interior","boat_interior")}};var Sailboat=class extends THREE16.Group{constructor(cfg={}){super();__publicField(this,"cfg");__publicField(this,"mats");__publicField(this,"profile");__publicField(this,"rig");__publicField(this,"tack");__publicField(this,"components",{});__publicField(this,"explodeInfos",[]);__publicField(this,"cockpit");__publicField(this,"mainSail");__publicField(this,"jib");this.cfg={...boatConfig,...cfg};this.name="Sailboat";this.userData={type:"sailboat_asset",semanticClass:"sailboat",editable:true,version:"1.0.0"};this.mats=createBoatMaterials(this.cfg);this.profile=new HullProfile(this.cfg);const mastT=this.cfg.mastStation;const mastX=this.profile.x(mastT);const mastBaseY=this.profile.deckPoint(mastT,0).y;const mastHeadY=mastBaseY+this.cfg.mastHeight;const boomY=mastBaseY+this.cfg.boomHeightAboveDeck;this.rig={mastX,mastBaseY,mastHeadY,boomY,boomEndX:mastX-this.cfg.boomLength,forestayHead:new THREE16.Vector3(mastX+.06,mastHeadY-.2,0),backstayHead:new THREE16.Vector3(mastX-.36,mastHeadY+.05,0),spreaders:[],jibClew:new THREE16.Vector3(mastX-1.35*this.profile.sx,boomY+.5,.9*this.profile.sz)};this.tack=new THREE16.Vector3(this.profile.x(.99)+this.profile.rakeX(.99,1)+.22,this.profile.deckEdgeY(.99)+.74,0);const hull=new Hull(this.cfg,this.mats);const keel=new Keel(this.cfg,this.mats);const rudder=new Rudder(this.cfg,this.mats);const deck=new Deck(this.cfg,this.mats);const cabin=new Cabin(this.cfg,this.mats);this.cockpit=new Cockpit(this.cfg,this.mats);const mast=new Mast(this.cfg,this.mats,this.rig);const boom=new Boom(this.cfg,this.mats,this.rig);const rigging=new Rigging(this.cfg,this.mats,this.rig,this.tack);this.mainSail=new MainSail(this.cfg,this.mats,this.rig);this.jib=new Jib(this.cfg,this.mats,this.rig,this.tack);const equipment=new DeckEquipment(this.cfg,this.mats);const interior=new Interior(this.cfg,this.mats);this.register("hull",hull,new THREE16.Vector3(0,0,0));this.register("keel",keel,new THREE16.Vector3(0,-1.9,0));this.register("rudder",rudder,new THREE16.Vector3(-1,-1.4,0));this.register("deck",deck,new THREE16.Vector3(0,1,0));this.register("cabin",cabin,new THREE16.Vector3(0,2.1,0));this.register("cockpit",this.cockpit,new THREE16.Vector3(0,1,-1.7));this.register("mast",mast,new THREE16.Vector3(0,1.7,0));this.register("boom",boom,new THREE16.Vector3(0,2.4,1.1));this.register("rigging",rigging,new THREE16.Vector3(0,.5,0));this.register("mainSail",this.mainSail,new THREE16.Vector3(0,.6,1.9));this.register("jib",this.jib,new THREE16.Vector3(0,1,-2));this.register("details",equipment,new THREE16.Vector3(0,1.5,0));this.register("interior",interior,new THREE16.Vector3(0,-2.8,0));this.add(hull,keel,rudder,deck,cabin,this.cockpit,mast,boom,rigging,this.mainSail,this.jib,equipment,interior)}register(name,group,offset){group.userData.componentId=name;this.components[name]=group;this.explodeInfos.push({group,offset,home:group.position.clone()})}setComponentVisible(name,visible){const g=this.components[name];if(g)g.visible=visible}setExplode(factor){for(const info of this.explodeInfos){info.group.position.copy(info.home).addScaledVector(info.offset,factor)}}updateWind(time,strength){if(this.components.mainSail.visible)this.mainSail.updateSails(time,strength);if(this.components.jib.visible)this.jib.updateSails(time,strength)}updateSteering(angle){this.cockpit.updateSteering(angle)}};return{Sailboat}})(THREE,{RoundedBoxGeometry:velRoundedBoxGeometry,mergeGeometries:velmergeGeometries});
 /* VELERO:FIN */
+/* YATE:INICIO */
+/* Yate De Antonio D50 Coupé, copiado de yate/d50.js por arnes/incrusta-yate.mjs.
+   No se edita aquí: se cambia yate/d50.js y se regenera. Ejes del yate: +X proa,
+   +Y arriba, +Z estribor; y = 0 es su flotación de diseño. */
+import { RoundedBoxGeometry as yateRoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+const YATE = ((THREE, RoundedBoxGeometry) => {
+// Yate De Antonio D50 Coupé, geometría procedural para three.js (r160).
+//
+// Ejes: +X proa, +Y arriba, +Z estribor; y = 0 es la flotación de diseño; 1 unidad = 1 m.
+// Medidas de la ficha: eslora 14,9 m, manga 4,4 m, calado 0,7 m. Alturas y posiciones
+// medidas sobre el perfil de referencias/d50-3.png (48,5 px/m, quilla en y = -0,5).
+//
+// Uso: const yate = crearYateD50({ colorCasco: '#f1f0ec' }); escena.add(yate);
+//      en el bucle: yate.userData.actualiza(tiempoEnSegundos)  (ondea la bandera)
+
+const clamp01 = v => Math.min(1, Math.max(0, v));
+const ss = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const lerp = (a, b, t) => a + (b - a) * t;
+
+/* ===================== Plano de formas ===================== */
+// s: 0 espejo de popa .. 1 roda (en la flotación). La roda se inclina hacia proa arriba.
+const X_ESPEJO = -5.72, X_RODA = 7.19, LANZAMIENTO_RODA = 0.26;
+const xBase = s => X_ESPEJO + s * (X_RODA - X_ESPEJO);
+const sDeX = x => clamp01((x - X_ESPEJO) / (X_RODA - X_ESPEJO));
+
+// Quilla: fondo en V casi recto, el pie de roda sube en los últimos 3 m.
+const quillaY = s => -0.48 - 0.04 * ss(0, 0.3, s) + 0.5 * Math.pow(ss(0.74, 1, s), 1.3);
+// Pantoque (arista del fondo de planeo): casi en la flotación, sube hacia la roda.
+const pantoqueY = s => -0.04 + 0.95 * Math.pow(ss(0.5, 1, s), 1.8);
+const pantoqueZ = s => 1.98 * (s < 0.5 ? 1 : Math.pow(1 - ((s - 0.5) / 0.5) ** 2, 0.75));
+// Regala: manga máxima 2,2 m casi hasta la timonera; proa llena que se afina al final.
+const regalaZ = s => lerp(2.12, 2.2, ss(0, 0.08, s)) *
+  (s < 0.55 ? 1 : Math.pow(Math.max(0, 1 - ((s - 0.55) / 0.45) ** 2.2), 0.62));
+// Altura de la regala por tramos: popa baja, bañera, costado de la timonera, proa alta.
+function regalaY(x) {
+  return 1.40 + 0.26 * ss(-5.72, -4.3, x) + 0.39 * ss(-0.6, 0.0, x)
+    + 0.25 * ss(1.5, 2.1, x) + 0.06 * ss(3.2, 7.45, x);
+}
+const lanzamiento = (s, y) => LANZAMIENTO_RODA * ss(0.84, 1, s) * clamp01(y / 2.36);
+// Abombado suave del costado y del fondo (0 en las aristas).
+const abombado = (f, zP) => 0.035 * Math.sin(Math.PI * f) * Math.min(1, zP / 0.6);
+
+// Semimanga exterior del casco a la altura y: costado sobre el pantoque, fondo en V debajo.
+function costadoZ(x, y) {
+  const s = sDeX(x), yS = regalaY(xBase(s)), yC = pantoqueY(s), zC = pantoqueZ(s);
+  if (y < yC) return zC * clamp01((y - quillaY(s)) / Math.max(1e-3, yC - quillaY(s)));
+  const f = clamp01((yS - y) / Math.max(1e-3, yS - yC));
+  return lerp(regalaZ(s), zC, f) + abombado(f, zC);
+}
+const anchoInterior = (x, y) => Math.max(0.05, costadoZ(x, y) - 0.08);
+
+// Niveles de cubierta interiores (por detrás de la proa, que va a ras de regala).
+const X_BANERA = -3.9, X_TIMONERA = -0.3, X_PROA = 2.1;
+const Y_MOTORES = 1.40, Y_BANERA = 0.95, Y_PASILLO = 1.55;
+const cubiertaY = x => x < X_BANERA ? Y_MOTORES : x < X_TIMONERA ? Y_BANERA : Y_PASILLO;
+// Cubierta inferior: comedor en U a media eslora, vestíbulo con baño y camarote de armador a proa.
+const Y_COMEDOR = -0.2, Y_VESTIBULO = -0.1, Y_ARMADOR = 0.25;
+const X_COMEDOR = -1.5, X_VESTIBULO = 0.9, X_ARMADOR = 3.3, X_PROA_INT = 6.2;
+// Escalera central: baja hacia proa desde la timonera hasta el vestíbulo.
+const ESCALERA = { x0: 0.95, x1: 2.08, z0: -0.35, z1: 0.35 };
+// Cuatro fuerabordas en línea bajo el solárium de popa.
+const MOTORES_Z = [-1.2, -0.4, 0.4, 1.2];
+
+/* ===================== Utilidades de geometría ===================== */
+// Malla a partir de filas de puntos (todas del mismo largo). uv: columna, fila.
+function malla(filas, invertir = false) {
+  const n = filas[0].length, m = filas.length;
+  const pos = [], uv = [], idx = [];
+  filas.forEach((f, i) => f.forEach((p, j) => { pos.push(p.x, p.y, p.z); uv.push(j / (n - 1), i / (m - 1)); }));
+  for (let i = 0; i < m - 1; i++) for (let j = 0; j < n - 1; j++) {
+    const a = i * n + j, b = a + 1, c = a + n, d = c + 1;
+    if (invertir) idx.push(a, b, c, b, d, c); else idx.push(a, c, b, b, c, d);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+
+// Polígono horizontal (puntos {x, z}) a la altura y; fy(x) permite inclinarlo.
+function plano(puntos, y, huecos = [], fy = null) {
+  const forma = new THREE.Shape(puntos.map(p => new THREE.Vector2(p.x, -p.z)));
+  for (const h of huecos) forma.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(p.x, -p.z))));
+  const g = new THREE.ShapeGeometry(forma);
+  g.rotateX(-Math.PI / 2);
+  const pa = g.attributes.position;
+  for (let i = 0; i < pa.count; i++) pa.setY(i, fy ? fy(pa.getX(i)) : y);
+  g.computeVertexNormals();
+  return g;
+}
+
+// Contorno de un tramo de cubierta interior [x0, x1] a la altura y.
+function contornoCubierta(x0, x1, y, n = 24) {
+  const bab = [], est = [];
+  for (let i = 0; i <= n; i++) {
+    const x = lerp(x0, x1, i / n), w = anchoInterior(x, y);
+    bab.push({ x, z: -w }); est.push({ x, z: w });
+  }
+  return bab.concat(est.reverse());
+}
+
+// Extrusión vertical de un contorno {x, z} con bordes redondeados (cojines, tapas).
+function losa(puntos, y0, alto, bisel = 0) {
+  const forma = new THREE.Shape(puntos.map(p => new THREE.Vector2(p.x, -p.z)));
+  const g = new THREE.ExtrudeGeometry(forma, {
+    depth: Math.max(0.001, alto - 2 * bisel), bevelEnabled: bisel > 0,
+    bevelThickness: bisel, bevelSize: bisel, bevelSegments: 3, curveSegments: 10,
+  });
+  g.rotateX(-Math.PI / 2);
+  g.translate(0, y0 + bisel, 0);
+  return g;
+}
+
+// Rectángulo redondeado en planta, más estrecho a proa si wProa < wPopa.
+function rectRedondeado(x0, x1, wPopa, wProa, rPopa, rProa, pasos = 6) {
+  const pts = [];
+  const esquina = (cx, cz, r, a0) => {
+    for (let k = 0; k <= pasos; k++) {
+      const a = a0 + (k / pasos) * Math.PI / 2;
+      pts.push({ x: cx + r * Math.cos(a), z: cz + r * Math.sin(a) });
+    }
+  };
+  esquina(x1 - rProa, wProa - rProa, rProa, 0);
+  esquina(x0 + rPopa, wPopa - rPopa, rPopa, Math.PI / 2);
+  esquina(x0 + rPopa, -wPopa + rPopa, rPopa, Math.PI);
+  esquina(x1 - rProa, -wProa + rProa, rProa, 1.5 * Math.PI);
+  return pts;
+}
+
+// Barra de sección rectangular entre dos puntos.
+function barra(a, b, ancho, fondo, mat) {
+  const d = new THREE.Vector3().subVectors(b, a);
+  const m = new THREE.Mesh(new THREE.BoxGeometry(ancho, d.length(), fondo), mat);
+  m.position.copy(a).addScaledVector(d, 0.5);
+  m.quaternion.setFromUnitVectors(V(0, 1, 0), d.normalize());
+  return m;
+}
+function caja(mat, x0, x1, y0, y1, z0, z1, r = 0) {
+  const g = r > 0
+    ? new RoundedBoxGeometry(x1 - x0, y1 - y0, z1 - z0, 3, r)
+    : new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0);
+  const m = new THREE.Mesh(g, mat);
+  m.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+  return m;
+}
+
+// Parche que se adapta al costado (ventanas del casco, logotipos, rejillas).
+function parcheCostado(x0, x1, y0, y1, lado, mat, separa = 0.006) {
+  const filas = [];
+  for (let i = 0; i <= 3; i++) {
+    const y = lerp(y0, y1, i / 3), fila = [];
+    for (let j = 0; j <= 16; j++) {
+      const x = lerp(lado > 0 ? x0 : x1, lado > 0 ? x1 : x0, j / 16);
+      fila.push(V(x + lanzamiento(sDeX(x), y), y, lado * (costadoZ(x, y) + separa)));
+    }
+    filas.push(fila);
+  }
+  return new THREE.Mesh(malla(filas, lado < 0), mat);
+}
+
+/* ===================== Texturas de lienzo ===================== */
+function lienzo(ancho, alto, dibuja) {
+  const c = document.createElement('canvas');
+  c.width = ancho; c.height = alto;
+  dibuja(c.getContext('2d'), ancho, alto);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+
+function texturaTeca() {
+  // Tablas a lo largo del barco (u = x): juntas horizontales en la textura.
+  const t = lienzo(512, 512, (ctx, S) => {
+    ctx.fillStyle = '#c29250'; ctx.fillRect(0, 0, S, S);
+    const tabla = 42;
+    let fila = 0;
+    for (let y = 0; y < S; y += tabla, fila++) {
+      const tono = 0.9 + 0.2 * ((fila * 37) % 11) / 11;
+      ctx.fillStyle = `rgba(${Math.round(200 * tono)},${Math.round(150 * tono)},${Math.round(88 * tono)},0.55)`;
+      ctx.fillRect(0, y, S, tabla);
+      ctx.fillStyle = 'rgba(40,28,16,0.85)'; ctx.fillRect(0, y, S, 3);   // junta calafateada negra
+      for (const jx of [60 + (fila * 173) % 300, 330 + (fila * 97) % 150]) ctx.fillRect(jx, y, 3, tabla);
+    }
+    for (let i = 0; i < 1400; i++) {
+      const y = Math.random() * S, x = Math.random() * S, l = 30 + Math.random() * 160;
+      ctx.strokeStyle = Math.random() > 0.5 ? `rgba(90,58,26,${0.05 + Math.random() * 0.1})`
+        : `rgba(255,228,180,${0.04 + Math.random() * 0.08})`;
+      ctx.lineWidth = 0.6 + Math.random();
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + l, y + (Math.random() - 0.5) * 2); ctx.stroke();
+    }
+  });
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(0.55, 1.4);            // 1 m de cubierta = 0,55 × 1,4 baldosas (tablas de ~6 cm)
+  return t;
+}
+
+// Roble claro de los interiores: veta continua, sin juntas.
+function texturaRoble() {
+  const t = lienzo(512, 512, (ctx, S) => {
+    ctx.fillStyle = '#c8a27a'; ctx.fillRect(0, 0, S, S);
+    for (let i = 0; i < 2200; i++) {
+      const y = Math.random() * S, x = Math.random() * S, l = 60 + Math.random() * 260;
+      ctx.strokeStyle = Math.random() > 0.45 ? `rgba(120,82,48,${0.04 + Math.random() * 0.08})`
+        : `rgba(255,236,205,${0.04 + Math.random() * 0.07})`;
+      ctx.lineWidth = 0.5 + Math.random() * 1.2;
+      ctx.beginPath(); ctx.moveTo(x, y);
+      ctx.bezierCurveTo(x + l * 0.3, y + (Math.random() - 0.5) * 6, x + l * 0.7, y + (Math.random() - 0.5) * 6, x + l, y);
+      ctx.stroke();
+    }
+  });
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(0.6, 0.6);
+  return t;
+}
+
+function texturaSolar() {
+  const t = lienzo(256, 256, (ctx, S) => {
+    ctx.fillStyle = '#0b1320'; ctx.fillRect(0, 0, S, S);
+    ctx.strokeStyle = 'rgba(150,170,200,0.35)'; ctx.lineWidth = 2;
+    for (let i = 0; i <= S; i += 32) {
+      ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, S); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(S, i); ctx.stroke();
+    }
+  });
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(1.6, 1.6);
+  return t;
+}
+
+function texturaTexto(texto, anchoPx, altoPx, tamFuente) {
+  return lienzo(anchoPx, altoPx, (ctx, W, H) => {
+    ctx.fillStyle = '#0c0d0f'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#e9e9e6';
+    ctx.font = `300 ${tamFuente}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(texto, W * 0.04, H * 0.54);
+  });
+}
+
+function texturaRejilla() {
+  return lienzo(128, 64, (ctx, W, H) => {
+    ctx.fillStyle = '#101214'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#3a3e42';
+    for (let x = 6; x < W; x += 9) ctx.fillRect(x, 5, 3, H - 10);
+  });
+}
+
+function texturaBandera() {
+  return lienzo(96, 64, (ctx, W, H) => {
+    ctx.fillStyle = '#c60b1e'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ffc400'; ctx.fillRect(0, H / 4, W, H / 2);
+  });
+}
+
+/* ===================== Materiales ===================== */
+function crearMateriales(colorCasco) {
+  const casco = new THREE.MeshPhysicalMaterial({
+    color: colorCasco, roughness: 0.22, metalness: 0.0, clearcoat: 0.8, clearcoatRoughness: 0.12,
+    side: THREE.DoubleSide,
+  });
+  // Antiincrustante oscuro bajo la flotación; la línea sube un poco hacia proa.
+  casco.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vPosYate;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPosYate = position;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vPosYate;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float limYate = 0.06 + 0.22 * smoothstep(3.5, 7.2, vPosYate.x);
+        // Por dentro (caras traseras) el casco es forro blanco, sin antiincrustante.
+        float obraViva = gl_FrontFacing ? step(limYate, vPosYate.y) : 1.0;
+        diffuseColor.rgb = mix(vec3(0.012, 0.014, 0.016), diffuseColor.rgb, obraViva);`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor = mix(0.55, roughnessFactor, obraViva);`);
+  };
+  casco.customProgramCacheKey = () => 'casco-d50';
+
+  const teca = new THREE.MeshStandardMaterial({ color: 0xffffff, map: texturaTeca(), roughness: 0.7 });
+  const roble = texturaRoble();
+  return {
+    casco,
+    blanco: new THREE.MeshPhysicalMaterial({
+      color: colorCasco, roughness: 0.3, clearcoat: 0.5, clearcoatRoughness: 0.2, side: THREE.DoubleSide,
+    }),
+    teca,
+    vidrio: new THREE.MeshPhysicalMaterial({
+      color: 0x0a0f13, roughness: 0.04, metalness: 0.2, clearcoat: 1, clearcoatRoughness: 0.03,
+      transparent: true, opacity: 0.78, side: THREE.DoubleSide, envMapIntensity: 1.3,
+    }),
+    vidrioCasco: new THREE.MeshPhysicalMaterial({
+      color: 0x050607, roughness: 0.06, metalness: 0.3, clearcoat: 1, clearcoatRoughness: 0.04,
+      side: THREE.DoubleSide,
+    }),
+    negro: new THREE.MeshStandardMaterial({ color: 0x121416, roughness: 0.45, metalness: 0.3 }),
+    inox: new THREE.MeshStandardMaterial({ color: 0xd4d8db, roughness: 0.15, metalness: 1.0 }),
+    cojin: new THREE.MeshStandardMaterial({ color: 0xd9d0bf, roughness: 0.92 }),
+    cojinOscuro: new THREE.MeshStandardMaterial({ color: 0x3b3e41, roughness: 0.9 }),
+    solar: new THREE.MeshPhysicalMaterial({
+      color: 0xffffff, map: texturaSolar(), roughness: 0.12, metalness: 0.4, clearcoat: 1, clearcoatRoughness: 0.05,
+    }),
+    motor: new THREE.MeshStandardMaterial({ color: 0x1b1d20, roughness: 0.35, metalness: 0.5 }),
+    pantalla: new THREE.MeshStandardMaterial({ color: 0x05080c, emissive: 0x16344f, emissiveIntensity: 0.7, roughness: 0.2 }),
+    logo: new THREE.MeshPhysicalMaterial({
+      map: texturaTexto('de antonio yachts', 1024, 72, 44), roughness: 0.2, clearcoat: 1, side: THREE.DoubleSide,
+    }),
+    placa: new THREE.MeshPhysicalMaterial({
+      map: texturaTexto('D50 COUPÉ', 256, 40, 26), roughness: 0.2, clearcoat: 1, side: THREE.DoubleSide,
+    }),
+    rejilla: new THREE.MeshStandardMaterial({ map: texturaRejilla(), roughness: 0.6, side: THREE.DoubleSide }),
+    bandera: new THREE.MeshStandardMaterial({ map: texturaBandera(), roughness: 0.85, side: THREE.DoubleSide }),
+    // Interiores.
+    roble: new THREE.MeshStandardMaterial({ map: roble, roughness: 0.55, side: THREE.DoubleSide }),
+    sueloInterior: new THREE.MeshStandardMaterial({ color: 0xb89a78, map: roble, roughness: 0.45 }),
+    lacado: new THREE.MeshStandardMaterial({ color: 0xece9e2, roughness: 0.35, side: THREE.DoubleSide }),
+    tapiz: new THREE.MeshStandardMaterial({ color: 0xcfc6b6, roughness: 0.95 }),
+    tapizAcento: new THREE.MeshStandardMaterial({ color: 0x6e7c80, roughness: 0.95 }),
+    lino: new THREE.MeshStandardMaterial({ color: 0xf4f2ec, roughness: 0.9 }),
+    ceramica: new THREE.MeshStandardMaterial({ color: 0xf6f6f4, roughness: 0.15 }),
+    marmol: new THREE.MeshStandardMaterial({ color: 0xe4e0da, roughness: 0.2 }),
+    espejo: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.02, metalness: 1 }),
+    mampara: new THREE.MeshPhysicalMaterial({
+      color: 0xdfe9ea, roughness: 0.05, transparent: true, opacity: 0.25, side: THREE.DoubleSide,
+    }),
+    ventanaInterior: new THREE.MeshStandardMaterial({
+      color: 0x9fb8c4, emissive: 0x7d98a8, emissiveIntensity: 0.8, roughness: 0.1, side: THREE.DoubleSide,
+    }),
+    led: new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff1d6, emissiveIntensity: 1.5 }),
+    rojo: new THREE.MeshStandardMaterial({ color: 0x400000, emissive: 0xff2010, emissiveIntensity: 0.6 }),
+    verde: new THREE.MeshStandardMaterial({ color: 0x003000, emissive: 0x10ff40, emissiveIntensity: 0.6 }),
+  };
+}
+
+/* ===================== Casco ===================== */
+function crearCasco(M) {
+  const g = new THREE.Group(); g.name = 'yate_casco';
+  const N = 110, K_COSTADO = 8, K_FONDO = 7;
+  const costado = [[], []], fondo = [[], []];
+  for (let i = 0; i < N; i++) {
+    const s = i / (N - 1), x0 = xBase(s);
+    const yS = regalaY(x0), zS = regalaZ(s), yC = pantoqueY(s), zC = pantoqueZ(s), yK = quillaY(s);
+    [-1, 1].forEach((lado, l) => {
+      const fc = [], ff = [];
+      for (let k = 0; k <= K_COSTADO; k++) {
+        const f = k / K_COSTADO, y = lerp(yS, yC, f);
+        fc.push(V(x0 + lanzamiento(s, y), y, lado * (lerp(zS, zC, f) + abombado(f, zC))));
+      }
+      for (let k = 0; k <= K_FONDO; k++) {
+        const f = k / K_FONDO, y = lerp(yC, yK, f) - abombado(f, zC);
+        ff.push(V(x0 + lanzamiento(s, y), y, lado * lerp(zC, 0, f)));
+      }
+      costado[l].push(fc); fondo[l].push(ff);
+    });
+  }
+  // Costado y fondo por separado: la arista del pantoque queda viva.
+  for (let l = 0; l < 2; l++) {
+    g.add(new THREE.Mesh(malla(costado[l], l === 1), M.casco));
+    g.add(new THREE.Mesh(malla(fondo[l], l === 1), M.casco));
+  }
+
+  // Deflector de spray en el pantoque (repisa que marca la línea curva de la proa) y
+  // dos redanes longitudinales por banda en el fondo.
+  for (const lado of [-1, 1]) {
+    const repisa = [], redanes = [[], []];
+    for (let i = 0; i <= 80; i++) {
+      const s = lerp(0.2, 0.985, i / 80), x0 = xBase(s), yC = pantoqueY(s), zC = pantoqueZ(s), yK = quillaY(s);
+      const vuelo = 0.05 * Math.min(1, zC / 0.4);
+      const xs = y => x0 + lanzamiento(s, y);
+      repisa.push([V(xs(yC), yC, lado * zC), V(xs(yC), yC - 0.012, lado * (zC + vuelo)),
+        V(xs(yC), yC - 0.055, lado * (zC + 0.2 * vuelo))]);
+      [0.33, 0.66].forEach((f, k) => {
+        const y = lerp(yC, yK, f) - abombado(f, zC), z = zC * (1 - f);
+        redanes[k].push([V(xs(y), y, lado * z), V(xs(y), y - 0.035 * (1 - s * 0.6), lado * (z + 0.02))]);
+      });
+    }
+    g.add(new THREE.Mesh(malla(repisa, lado > 0), M.casco));
+    for (const r of redanes) g.add(new THREE.Mesh(malla(r, lado > 0), M.casco));
+  }
+
+  // Espejo de popa: la sección s = 0 cerrada por arriba.
+  const sec = costado[0][0].concat(fondo[0][0].slice(1));
+  const contorno = sec.concat(sec.slice(0, -1).reverse().map(p => V(p.x, p.y, -p.z)));
+  const espejo = new THREE.ShapeGeometry(new THREE.Shape(contorno.map(p => new THREE.Vector2(p.z, p.y))));
+  espejo.rotateY(-Math.PI / 2);
+  espejo.translate(X_ESPEJO, 0, 0);
+  g.add(new THREE.Mesh(espejo, M.casco));
+
+  // Ventanas del casco, franja con el nombre a proa, placa de modelo y tomas de aire.
+  for (const lado of [-1, 1]) {
+    g.add(parcheCostado(-1.43, 0.74, 0.55, 0.88, lado, M.vidrioCasco));
+    g.add(parcheCostado(4.45, 6.06, 0.68, 1.05, lado, M.vidrioCasco));
+    g.add(parcheCostado(5.55, 7.0, 1.70, 1.80, lado, M.logo));
+    g.add(parcheCostado(-3.05, -2.35, 0.50, 0.57, lado, M.placa));
+    g.add(parcheCostado(-5.35, -4.65, 1.0, 1.22, lado, M.rejilla));
+  }
+  return g;
+}
+
+/* ===================== Cubiertas, bañera y plataforma ===================== */
+const PROA_HUECO = { x0: 3.4, x1: 6.1, margen: 0.42, suelo: 1.80 };
+function contornoHuecoProa(n = 20) {
+  const bab = [], est = [];
+  for (let i = 0; i <= n; i++) {
+    const x = lerp(PROA_HUECO.x0, PROA_HUECO.x1, i / n);
+    const w = regalaZ(sDeX(x)) - PROA_HUECO.margen;
+    bab.push({ x, z: -w }); est.push({ x, z: w });
+  }
+  return bab.concat(est.reverse());
+}
+
+function crearCubiertas(M) {
+  const g = new THREE.Group(); g.name = 'yate_cubiertas';
+
+  // Tapa de motores (fuerabordas escondidos bajo el solárium), bañera y pasillos.
+  g.add(new THREE.Mesh(plano(contornoCubierta(X_ESPEJO, X_BANERA, Y_MOTORES), Y_MOTORES), M.blanco));
+  g.add(new THREE.Mesh(plano(contornoCubierta(X_BANERA, X_TIMONERA, Y_BANERA), Y_BANERA + 0.003), M.teca));
+  const e = ESCALERA;
+  g.add(new THREE.Mesh(plano(contornoCubierta(X_TIMONERA, X_PROA, Y_PASILLO), Y_PASILLO + 0.003,
+    [[{ x: e.x0, z: e.z0 }, { x: e.x1, z: e.z0 }, { x: e.x1, z: e.z1 }, { x: e.x0, z: e.z1 }]]), M.teca));
+
+  // Techos de la cubierta inferior (cara de abajo de la bañera, la timonera y el salón de proa).
+  // Un poco de emisión simula la luz interior que la sombra del sol no deja llegar.
+  const techo = M.lacado.clone(); techo.emissive = new THREE.Color(0x4a4845);
+  g.add(new THREE.Mesh(plano(contornoCubierta(X_COMEDOR, X_TIMONERA, Y_BANERA), Y_BANERA - 0.01), techo));
+  g.add(new THREE.Mesh(plano(contornoCubierta(X_TIMONERA, X_PROA, Y_PASILLO), Y_PASILLO - 0.01,
+    [[{ x: e.x0, z: e.z0 }, { x: e.x1, z: e.z0 }, { x: e.x1, z: e.z1 }, { x: e.x0, z: e.z1 }]]), techo));
+  g.add(new THREE.Mesh(plano(contornoHuecoProa(), PROA_HUECO.suelo - 0.01), techo));
+
+  // Frentes verticales entre niveles.
+  const frente = (x, y0, y1) => {
+    const w0 = anchoInterior(x, y0), w1 = anchoInterior(x, y1);
+    return new THREE.Mesh(malla([[V(x, y0, -w0), V(x, y0, w0)], [V(x, y1, -w1), V(x, y1, w1)]]), M.blanco);
+  };
+  g.add(frente(X_BANERA, Y_BANERA, Y_MOTORES), frente(X_TIMONERA, Y_BANERA, Y_PASILLO),
+    frente(X_PROA, Y_PASILLO, regalaY(X_PROA)));
+
+  // Cubierta de proa a ras de regala, con el hueco del salón de proa.
+  const s0 = sDeX(X_PROA), bab = [], est = [];
+  for (let i = 0; i <= 40; i++) {
+    const s = lerp(s0, 1, i / 40), y = regalaY(xBase(s));
+    const p = { x: xBase(s) + lanzamiento(s, y), z: regalaZ(s) };
+    bab.push({ x: p.x, z: -p.z }); est.push(p);
+  }
+  const hueco = contornoHuecoProa();
+  g.add(new THREE.Mesh(plano(bab.concat(est.reverse().slice(1)), 0, [hueco], x => regalaY(x) + 0.004), M.blanco));
+  g.add(new THREE.Mesh(plano(hueco, PROA_HUECO.suelo), M.teca));
+  const lazo = hueco.concat([hueco[0]]);
+  g.add(new THREE.Mesh(malla([
+    lazo.map(p => V(p.x, regalaY(p.x) + 0.004, p.z)),
+    lazo.map(p => V(p.x, PROA_HUECO.suelo, p.z)),
+  ]), M.blanco));
+
+  // Regala (tapa) y cara interior de la borda desde el espejo hasta la proa.
+  const xs = [];
+  for (let i = 0; i <= 90; i++) xs.push(lerp(X_ESPEJO, X_PROA, i / 90));
+  for (const xp of [X_BANERA, X_TIMONERA]) xs.push(xp - 1e-3, xp + 1e-3);
+  xs.sort((a, b) => a - b);
+  for (const lado of [-1, 1]) {
+    const tapa = [[], []], borda = [[], []];
+    for (const x of xs) {
+      const s = sDeX(x), yS = regalaY(x), zS = regalaZ(s), yD = cubiertaY(x);
+      tapa[0].push(V(x, yS, lado * zS)); tapa[1].push(V(x, yS, lado * (zS - 0.1)));
+      borda[0].push(V(x, yS, lado * (zS - 0.1))); borda[1].push(V(x, yD, lado * anchoInterior(x, yD)));
+    }
+    g.add(new THREE.Mesh(malla(tapa), M.blanco), new THREE.Mesh(malla(borda), M.blanco));
+  }
+
+  // Plataforma de baño: canto en cuña (fina en la punta) con teca encima.
+  const plat = rectRedondeado(-7.45, X_ESPEJO + 0.05, 2.0, 2.0, 0.55, 0.01);
+  const cuerpo = losa(plat, 0.21, 0.3);
+  const pa = cuerpo.attributes.position;
+  for (let i = 0; i < pa.count; i++) if (pa.getY(i) < 0.4) pa.setY(i, lerp(0.42, 0.12, clamp01((pa.getX(i) + 7.45) / 1.73)));
+  cuerpo.computeVertexNormals();
+  g.add(new THREE.Mesh(cuerpo, M.blanco));
+  g.add(new THREE.Mesh(plano(rectRedondeado(-7.42, X_ESPEJO, 1.97, 1.97, 0.52, 0.01), 0.513), M.teca));
+
+  // Escalera de popa por babor: de la plataforma a la tapa de motores.
+  [[0.81, -6.62], [1.11, -6.32]].forEach(([y, x0]) => {
+    g.add(caja(M.blanco, x0, X_ESPEJO, 0.5, y - 0.02, -1.9, -1.2));
+    g.add(caja(M.teca, x0, X_ESPEJO, y - 0.02, y, -1.9, -1.2));
+  });
+  // Peldaños de la bañera a la timonera y de los pasillos a la proa.
+  g.add(caja(M.blanco, X_TIMONERA - 0.3, X_TIMONERA, Y_BANERA, 1.23, -1.9, 1.9));
+  g.add(caja(M.teca, X_TIMONERA - 0.3, X_TIMONERA, 1.23, 1.25, -1.9, 1.9));
+  for (const lado of [-1, 1]) for (const [x0, y] of [[1.55, 1.8], [1.82, 2.05]]) {
+    g.add(caja(M.teca, x0, X_PROA, y - 0.03, y, lado > 0 ? 1.76 : -2.05, lado > 0 ? 2.05 : -1.76));
+    g.add(caja(M.blanco, x0, X_PROA, Y_PASILLO, y - 0.03, lado > 0 ? 1.76 : -2.05, lado > 0 ? 2.05 : -1.76));
+  }
+  return g;
+}
+
+/* ===================== Timonera y techo ===================== */
+const Y_TECHO = 3.23, W_TIMONERA = 1.72;
+const retranqueo = x => 0.4 * ss(1.2, 2.6, x);                       // el parabrisas cae hacia proa
+const bajoVidrio = x => 2.05 + 0.26 * ss(1.5, 2.1, x);
+const arriba = p => V(p.x - retranqueo(p.x), 3.2, p.z * 0.97);
+
+function crearTimonera(M) {
+  const g = new THREE.Group(); g.name = 'yate_timonera';
+  const paneles = [];
+  for (const lado of [-1, 1]) {
+    const lat = [];
+    for (let i = 0; i <= 14; i++) { const x = lerp(X_TIMONERA, X_PROA, i / 14); lat.push(V(x, bajoVidrio(x), lado * W_TIMONERA)); }
+    paneles.push(lat, [V(X_PROA, 2.31, lado * W_TIMONERA), V(2.6, 2.31, lado * 1.2)]);
+    // Brazola blanca bajo el vidrio lateral.
+    g.add(new THREE.Mesh(malla([lat.map(p => V(p.x, Y_PASILLO, p.z)), lat]), M.blanco));
+  }
+  paneles.push([V(2.6, 2.31, -1.2), V(2.6, 2.31, 1.2)]);
+  paneles.push([V(X_TIMONERA, 1.58, -W_TIMONERA), V(X_TIMONERA, 1.58, W_TIMONERA)]);
+  for (const base of paneles) {
+    g.add(new THREE.Mesh(malla([base, base.map(arriba)]), M.vidrio));
+    // Marco negro abajo y arriba.
+    g.add(new THREE.Mesh(malla([base, base.map(p => V(p.x - retranqueo(p.x) * 0.1, p.y + 0.07, p.z))]), M.negro));
+    const alto = base.map(arriba);
+    g.add(new THREE.Mesh(malla([alto.map(p => V(p.x, 3.08, p.z)), alto.map(p => V(p.x, Y_TECHO, p.z))]), M.negro));
+  }
+  // Montantes.
+  const montantes = [];
+  for (const lado of [-1, 1]) {
+    montantes.push(V(X_TIMONERA, 1.58, lado * W_TIMONERA), V(0.95, bajoVidrio(0.95), lado * W_TIMONERA),
+      V(X_PROA, 2.31, lado * W_TIMONERA), V(2.6, 2.31, lado * 1.2), V(X_TIMONERA, 1.58, lado * 0.55),
+      V(2.6, 2.31, lado * 0.4));
+  }
+  for (const b of montantes) g.add(barra(b, arriba(b), 0.07, 0.07, M.negro));
+  // Limpiaparabrisas.
+  for (const z of [-0.55, 0.55]) g.add(barra(V(2.58, 2.4, z), V(2.4, 2.95, z + 0.2), 0.02, 0.02, M.negro));
+
+  return g;
+}
+
+function crearTecho(M) {
+  const g = new THREE.Group(); g.name = 'yate_techo';
+  const X0 = -4.2, X1 = 3.3, ESPESOR = 0.28, B = 0.05;
+  g.add(new THREE.Mesh(losa(rectRedondeado(X0, X1, 2.1, 1.95, 0.25, 0.75), Y_TECHO, ESPESOR, B), M.blanco));
+  const yArriba = Y_TECHO + ESPESOR + 0.004;
+  // Paneles solares: uno grande a proa y otro sobre la bañera.
+  g.add(new THREE.Mesh(plano(rectRedondeado(0.0, 2.95, 1.72, 1.6, 0.08, 0.55), yArriba), M.solar));
+  g.add(new THREE.Mesh(plano(rectRedondeado(-3.25, -0.25, 1.72, 1.72, 0.08, 0.08), yArriba), M.solar));
+  // Montantes negros que sostienen el techo sobre la bañera.
+  for (const lado of [-1, 1]) {
+    const z = lado * 2.03;
+    g.add(barra(V(-2.6, regalaY(-2.6), z), V(-2.6, Y_TECHO, z), 0.08, 0.05, M.negro));
+  }
+  // Mástil de radar, domo, antenas y asta con bandera.
+  g.add(caja(M.negro, -3.75, -3.35, yArriba, yArriba + 0.3, -0.2, 0.2, 0.04));
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.12, 32), M.negro);
+  base.position.set(-3.55, yArriba + 0.36, 0); g.add(base);
+  const domo = new THREE.Mesh(new THREE.SphereGeometry(0.3, 32, 12, 0, Math.PI * 2, 0, Math.PI / 2), M.negro);
+  domo.scale.y = 0.6; domo.position.set(-3.55, yArriba + 0.42, 0); g.add(domo);
+  const camara = new THREE.Mesh(new THREE.SphereGeometry(0.1, 16, 12), M.negro);
+  camara.position.set(-3.3, yArriba + 0.72, 0); g.add(camara);
+  g.add(barra(V(-3.3, yArriba + 0.42, 0), V(-3.3, yArriba + 0.64, 0), 0.05, 0.05, M.negro));
+  for (const z of [-0.45, 0.45]) g.add(barra(V(-3.4, yArriba + 0.3, z), V(-3.75, yArriba + 1.6, z), 0.025, 0.025, M.blanco));
+  const astaPie = V(-4.0, yArriba, 0), astaTope = V(-4.3, yArriba + 0.95, 0);
+  g.add(barra(astaPie, astaTope, 0.025, 0.025, M.inox));
+  const geoBandera = new THREE.PlaneGeometry(0.6, 0.4, 12, 6);
+  geoBandera.translate(-0.3, 0, 0);
+  const bandera = new THREE.Mesh(geoBandera, M.bandera);
+  bandera.position.set(astaTope.x, astaTope.y - 0.22, 0);
+  bandera.userData.base = geoBandera.attributes.position.array.slice();
+  g.add(bandera);
+  g.userData.bandera = bandera;
+  return g;
+}
+
+/* ===================== Muebles de bañera y proa ===================== */
+function crearMuebles(M) {
+  const g = new THREE.Group(); g.name = 'yate_muebles';
+  // Solárium de popa sobre los motores, con respaldo doble hacia la bañera.
+  g.add(caja(M.cojinOscuro, -5.6, -4.3, Y_MOTORES, Y_MOTORES + 0.2, -1.85, 1.85, 0.06));
+  g.add(caja(M.blanco, -4.34, -3.9, Y_MOTORES, Y_MOTORES + 0.35, -1.95, 1.95));
+  g.add(caja(M.cojinOscuro, -4.32, -3.96, Y_MOTORES + 0.35, 2.08, -1.85, 1.85, 0.07));
+  // Comedor de bañera: sofá corrido a popa y a las dos bandas, con dos mesas de teca.
+  g.add(caja(M.blanco, -3.9, -3.35, Y_BANERA, 1.33, -1.9, 1.9));
+  g.add(caja(M.cojin, -3.9, -3.33, 1.33, 1.46, -1.85, 1.85, 0.05));
+  g.add(caja(M.cojin, -3.92, -3.76, 1.46, 1.9, -1.8, 1.8, 0.05));
+  const pie = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.67, 16), M.inox);
+  for (const lado of [-1, 1]) {
+    const zi = lado * 1.45, ze = lado * 1.97;
+    g.add(caja(M.blanco, -3.35, -1.25, Y_BANERA, 1.33, Math.min(zi, ze), Math.max(zi, ze)));
+    g.add(caja(M.cojin, -3.35, -1.27, 1.33, 1.46, Math.min(zi, ze) + 0.02, Math.max(zi, ze) - 0.02, 0.05));
+    const zr = lado * 1.86;
+    g.add(caja(M.cojin, -3.3, -1.3, 1.46, 1.72, Math.min(zr, ze), Math.max(zr, ze), 0.05));
+    g.add(caja(M.teca, -3.1, -1.75, 1.62, 1.66, lado > 0 ? 0.08 : -1.0, lado > 0 ? 1.0 : -0.08, 0.015));
+    const p = pie.clone(); p.position.set(-2.42, Y_BANERA + 0.335, lado * 0.54); g.add(p);
+  }
+
+  // Salón de proa: banco de popa con respaldo, mesa y solárium delantero.
+  const yS = PROA_HUECO.suelo, w = x => regalaZ(sDeX(x)) - PROA_HUECO.margen - 0.04;
+  g.add(caja(M.blanco, 3.44, 3.95, yS, 2.12, -w(3.44), w(3.44)));
+  g.add(caja(M.cojin, 3.44, 3.95, 2.12, 2.25, -w(3.44) + 0.04, w(3.44) - 0.04, 0.05));
+  g.add(caja(M.cojin, 3.42, 3.58, 2.25, 2.5, -w(3.44) + 0.06, w(3.44) - 0.06, 0.05));
+  g.add(caja(M.teca, 4.2, 4.75, 2.14, 2.18, -0.5, 0.5, 0.015));
+  // Asientos laterales del salón de proa, con respaldo contra la brazola.
+  for (const lado of [-1, 1]) {
+    const wl = w(4.9), zi = lado * (wl - 0.45), ze = lado * wl, zr = lado * (wl - 0.13);
+    g.add(caja(M.blanco, 3.95, 4.9, yS, 2.12, Math.min(zi, ze), Math.max(zi, ze)));
+    g.add(caja(M.cojin, 3.97, 4.88, 2.12, 2.24, Math.min(zi, ze) + 0.02, Math.max(zi, ze) - 0.02, 0.05));
+    g.add(caja(M.cojin, 3.97, 4.88, 2.24, 2.5, Math.min(zr, ze), Math.max(zr, ze), 0.05));
+  }
+  const pie2 = pie.clone(); pie2.scale.y = 0.5; pie2.position.set(4.47, yS + 0.17, 0); g.add(pie2);
+  const sol = [];
+  for (let i = 0; i <= 12; i++) { const x = lerp(5.0, 6.05, i / 12); sol.push({ x, z: -w(x) }); }
+  for (let i = 12; i >= 0; i--) { const x = lerp(5.0, 6.05, i / 12); sol.push({ x, z: w(x) }); }
+  g.add(new THREE.Mesh(losa(sol, yS, 0.3, 0), M.blanco));
+  g.add(new THREE.Mesh(losa(sol.map(p => ({ x: p.x, z: p.z * 0.98 })), yS + 0.3, 0.16, 0.05), M.cojin));
+  return g;
+}
+
+/* ===================== Timonera por dentro ===================== */
+// Timón a estribor con dos asientos de pedestal, dos butacas a babor y, a popa, la cocina
+// partida en dos muebles (cocina a estribor, consola con nevera a babor) con paso central.
+function asiento(M, x, z, alto = 0.5) {
+  const g = new THREE.Group();
+  const y = Y_PASILLO + alto;
+  g.add(caja(M.inox, x - 0.05, x + 0.05, Y_PASILLO, y - 0.06, z - 0.05, z + 0.05));
+  g.add(caja(M.inox, x - 0.2, x + 0.2, Y_PASILLO, Y_PASILLO + 0.02, z - 0.2, z + 0.2, 0.01));
+  g.add(caja(M.tapiz, x - 0.24, x + 0.26, y - 0.06, y + 0.07, z - 0.24, z + 0.24, 0.05));
+  const resp = caja(M.tapiz, x - 0.3, x - 0.18, y + 0.02, y + 0.62, z - 0.23, z + 0.23, 0.05);
+  resp.rotation.z = 0.12; g.add(resp);
+  return g;
+}
+
+function crearSalon(M) {
+  const g = new THREE.Group(); g.name = 'yate_salon';
+  const e = ESCALERA;
+  // Consolas de proa a los dos lados de la escalera; el salpicadero la cruza por arriba.
+  g.add(caja(M.lacado, 1.55, X_PROA, Y_PASILLO, 2.28, e.z1 + 0.05, 1.66));
+  g.add(caja(M.lacado, 1.55, X_PROA, Y_PASILLO, 2.28, -1.66, e.z0 - 0.05));
+  g.add(caja(M.lacado, 1.8, X_PROA, 2.02, 2.28, e.z0 - 0.05, e.z1 + 0.05));
+  const salpicadero = caja(M.negro, 1.5, 2.0, 2.26, 2.3, -1.64, 1.64, 0.01);
+  salpicadero.rotation.z = 0.35; g.add(salpicadero);
+  for (const z of [0.72, 1.3]) {
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.52), M.pantalla);
+    p.position.set(1.74, 2.46, z); p.lookAt(V(0.9, 3.0, z)); g.add(p);
+  }
+  const pCopiloto = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.45), M.pantalla);
+  pCopiloto.position.set(1.74, 2.46, -1.0); pCopiloto.lookAt(V(0.9, 3.0, -1.0)); g.add(pCopiloto);
+  const rueda = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.02, 10, 40), M.negro);
+  rueda.position.set(1.42, 2.28, 1.0); rueda.rotation.set(0, Math.PI / 2, 0); rueda.rotateX(0.45);
+  g.add(rueda);
+  g.add(barra(V(1.45, 2.28, 1.0), V(1.62, 2.2, 1.0), 0.04, 0.04, M.inox));
+  g.add(caja(M.negro, 1.45, 1.7, 2.28, 2.36, 0.35, 0.55, 0.02));            // mandos de motor
+  for (const z of [0.4, 0.5]) g.add(barra(V(1.55, 2.34, z), V(1.45, 2.5, z), 0.025, 0.025, M.inox));
+  for (const z of [0.72, 1.3]) g.add(asiento(M, 0.95, z));
+  for (const z of [-0.72, -1.3]) g.add(asiento(M, 1.05, z, 0.45));
+
+  // Cocina (estribor) y consola con nevera (babor) contra el mamparo de popa.
+  const yEnc = Y_PASILLO + 0.9;
+  g.add(caja(M.lacado, -0.28, 0.35, Y_PASILLO, yEnc - 0.03, 0.47, 1.66));
+  g.add(caja(M.marmol, -0.3, 0.38, yEnc - 0.03, yEnc, 0.45, 1.68, 0.01));
+  g.add(caja(M.negro, -0.2, 0.25, yEnc, yEnc + 0.005, 1.1, 1.58));          // vitrocerámica
+  g.add(caja(M.inox, -0.18, 0.2, yEnc - 0.1, yEnc + 0.003, 0.6, 0.98));     // fregadero
+  g.add(barra(V(-0.22, yEnc, 0.79), V(-0.22, yEnc + 0.3, 0.79), 0.02, 0.02, M.inox));
+  g.add(caja(M.lacado, -0.28, 0.35, Y_PASILLO, yEnc - 0.03, -1.66, -0.47));
+  g.add(caja(M.marmol, -0.3, 0.38, yEnc - 0.03, yEnc, -1.68, -0.45, 0.01));
+  g.add(caja(M.inox, 0.352, 0.36, Y_PASILLO + 0.1, Y_PASILLO + 0.8, -1.5, -0.95));   // puerta de la nevera
+  // Tiradores.
+  for (const z of [0.9, 1.4, -0.7]) g.add(caja(M.inox, 0.36, 0.38, yEnc - 0.12, yEnc - 0.1, z - 0.12, z + 0.12));
+
+  // Escalera a la cubierta inferior: seis peldaños de roble con pasamanos.
+  const nP = 6, huella = (e.x1 - e.x0) / nP, tabica = (Y_PASILLO - Y_VESTIBULO) / nP;
+  for (let k = 1; k <= nP; k++) {
+    const y = Y_PASILLO - k * tabica, x0 = e.x0 + (k - 1) * huella;
+    g.add(caja(M.roble, x0, x0 + huella + 0.03, y - 0.04, y, e.z0 + 0.02, e.z1 - 0.02));
+  }
+  g.add(barra(V(e.x0, Y_PASILLO + 0.8, e.z0 + 0.02), V(e.x1, Y_VESTIBULO + 0.9, e.z0 + 0.02), 0.03, 0.03, M.inox));
+
+  // Focos en el techo de la timonera y de la bañera.
+  for (const x of [-3.6, -2.9, -2.2, -1.5, -0.8, 0.3, 1.2, 2.1]) for (const z of [-1.1, 1.1]) {
+    const f = new THREE.Mesh(new THREE.CircleGeometry(0.035, 16), M.led);
+    f.rotation.x = Math.PI / 2; f.position.set(x, Y_TECHO - 0.002, z); g.add(f);
+  }
+  return g;
+}
+
+/* ===================== Cubierta inferior ===================== */
+// Mamparo transversal en x del suelo y0 al techo y1, con vanos de puerta {z0, z1, alto}.
+function mamparo(x, y0, y1, vanos, mat) {
+  const w = y => anchoInterior(x, y) - 0.01, borde = [];
+  for (let i = 0; i <= 12; i++) { const y = lerp(y0, y1, i / 12); borde.push(new THREE.Vector2(w(y), y)); }
+  for (let i = 12; i >= 0; i--) { const y = lerp(y0, y1, i / 12); borde.push(new THREE.Vector2(-w(y), y)); }
+  const forma = new THREE.Shape(borde);
+  for (const v of vanos) forma.holes.push(new THREE.Path([
+    new THREE.Vector2(v.z0, y0 + 0.02), new THREE.Vector2(v.z1, y0 + 0.02),
+    new THREE.Vector2(v.z1, v.alto), new THREE.Vector2(v.z0, v.alto)]));
+  const geo = new THREE.ShapeGeometry(forma);
+  geo.rotateY(-Math.PI / 2);
+  geo.translate(x, 0, 0);
+  return new THREE.Mesh(geo, mat);
+}
+
+function crearInterior(M) {
+  const g = new THREE.Group(); g.name = 'yate_interior';
+  // Suelos y escalones entre zonas.
+  g.add(new THREE.Mesh(plano(contornoCubierta(X_COMEDOR, X_VESTIBULO, Y_COMEDOR), Y_COMEDOR), M.sueloInterior));
+  g.add(new THREE.Mesh(plano(contornoCubierta(X_VESTIBULO, X_ARMADOR, Y_VESTIBULO), Y_VESTIBULO), M.sueloInterior));
+  g.add(new THREE.Mesh(plano(contornoCubierta(X_ARMADOR, X_PROA_INT, Y_ARMADOR), Y_ARMADOR), M.sueloInterior));
+  g.add(mamparo(X_VESTIBULO + 0.001, Y_COMEDOR, Y_VESTIBULO, [], M.lacado));
+  g.add(mamparo(X_ARMADOR + 0.001, Y_VESTIBULO, Y_ARMADOR, [], M.lacado));
+  g.add(caja(M.sueloInterior, X_ARMADOR - 0.25, X_ARMADOR, Y_VESTIBULO, Y_VESTIBULO + 0.17, -0.35, 0.35));
+
+  // Mamparos con sus puertas.
+  g.add(mamparo(X_COMEDOR, Y_COMEDOR, Y_BANERA - 0.01, [], M.roble));
+  g.add(mamparo(X_VESTIBULO, Y_COMEDOR, Y_PASILLO - 0.01, [{ z0: -1.15, z1: -0.5, alto: 1.45 }], M.roble));
+  g.add(mamparo(X_ARMADOR, Y_VESTIBULO, 2.29, [{ z0: -0.35, z1: 0.35, alto: 1.95 }], M.roble));
+  g.add(mamparo(X_PROA_INT, Y_ARMADOR, PROA_HUECO.suelo - 0.01, [], M.roble));
+
+  // Luz de día por las ventanas del casco, vista desde dentro.
+  for (const lado of [-1, 1]) {
+    g.add(parcheCostado(-1.43, 0.74, 0.55, 0.88, lado, M.ventanaInterior, -0.03));
+    g.add(parcheCostado(4.45, 6.06, 0.68, 1.05, lado, M.ventanaInterior, -0.03));
+  }
+
+  // Comedor en U a lo ancho del barco con mesa central (se convierte en cama doble).
+  const yAs = Y_COMEDOR + 0.42, wC = x => anchoInterior(x, 0.2) - 0.02;
+  const wS = x => anchoInterior(x, Y_COMEDOR + 0.02) - 0.02;      // el casco se cierra hacia el fondo
+  g.add(caja(M.roble, X_COMEDOR, X_COMEDOR + 0.55, Y_COMEDOR, yAs - 0.1, -wS(X_COMEDOR), wS(X_COMEDOR)));
+  g.add(caja(M.tapiz, X_COMEDOR + 0.02, X_COMEDOR + 0.57, yAs - 0.1, yAs, -wC(-1.2) + 0.05, wC(-1.2) - 0.05, 0.04));
+  g.add(caja(M.tapiz, X_COMEDOR + 0.01, X_COMEDOR + 0.15, yAs, yAs + 0.45, -wC(-1.2) + 0.1, wC(-1.2) - 0.1, 0.05));
+  for (const lado of [-1, 1]) {
+    const x0 = X_COMEDOR + 0.55, x1 = 0.55, w = wC(0), zi = lado * (w - 0.55), ze = lado * w;
+    const zb = lado * Math.min(wS(x0), wS(x1));
+    g.add(caja(M.roble, x0, x1, Y_COMEDOR, yAs - 0.1, Math.min(zi, zb), Math.max(zi, zb)));
+    g.add(caja(M.tapiz, x0, x1 - 0.02, yAs - 0.1, yAs, Math.min(zi, ze) + 0.03, Math.max(zi, ze) - 0.03, 0.04));
+    const zr = lado * (w - 0.14);
+    g.add(caja(M.tapizAcento, x0 + 0.02, x1 - 0.04, yAs, yAs + 0.38, Math.min(zr, ze), Math.max(zr, ze), 0.05));
+  }
+  g.add(caja(M.roble, -0.75, 0.25, yAs + 0.28, yAs + 0.32, -0.55, 0.55, 0.01));
+  const pie = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, yAs + 0.28 - Y_COMEDOR, 16), M.inox);
+  pie.position.set(-0.25, (Y_COMEDOR + yAs + 0.28) / 2, 0); g.add(pie);
+
+  // Baño a estribor: ducha separada por mampara, inodoro y lavabo con espejo.
+  const tabique = new THREE.Shape([
+    new THREE.Vector2(X_VESTIBULO, Y_VESTIBULO), new THREE.Vector2(X_ARMADOR, Y_VESTIBULO),
+    new THREE.Vector2(X_ARMADOR, 2.29), new THREE.Vector2(X_PROA, 2.29),
+    new THREE.Vector2(X_PROA, Y_PASILLO - 0.01), new THREE.Vector2(X_VESTIBULO, Y_PASILLO - 0.01)]);
+  tabique.holes.push(new THREE.Path([
+    new THREE.Vector2(2.35, Y_VESTIBULO + 0.02), new THREE.Vector2(2.95, Y_VESTIBULO + 0.02),
+    new THREE.Vector2(2.95, 1.95), new THREE.Vector2(2.35, 1.95)]));
+  const geoT = new THREE.ShapeGeometry(tabique); geoT.translate(0, 0, ESCALERA.z1 + 0.05);
+  g.add(new THREE.Mesh(geoT, M.lacado));
+  const wB = anchoInterior(1.4, 0.4), wP = anchoInterior(X_VESTIBULO, Y_VESTIBULO + 0.02);
+  g.add(caja(M.ceramica, X_VESTIBULO + 0.02, 1.85, Y_VESTIBULO, Y_VESTIBULO + 0.06, 0.45, wP - 0.02));
+  const mampara = new THREE.Mesh(new THREE.PlaneGeometry(wB - 0.45, 1.8), M.mampara);
+  mampara.rotation.y = Math.PI / 2; mampara.position.set(1.9, Y_VESTIBULO + 0.95, (0.45 + wB) / 2); g.add(mampara);
+  g.add(barra(V(1.2, 1.4, wB - 0.1), V(1.2, 1.1, wB - 0.1), 0.03, 0.03, M.inox));   // rociador
+  const wV = anchoInterior(2.3, 0.6);
+  g.add(caja(M.roble, 1.95, 2.3, Y_VESTIBULO, 0.75, wV - 0.5, anchoInterior(1.95, Y_VESTIBULO + 0.02) - 0.02));
+  g.add(caja(M.marmol, 1.93, 2.32, 0.75, 0.78, wV - 0.52, wV));
+  const lavabo = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.12, 0.1, 24), M.ceramica);
+  lavabo.position.set(2.12, 0.83, wV - 0.26); g.add(lavabo);
+  const espejo = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 0.5), M.espejo);
+  espejo.position.set(1.955, 1.2, wV - 0.26); espejo.rotation.y = Math.PI / 2; g.add(espejo);
+  const wW = anchoInterior(3.0, 0.2);
+  const taza = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.14, 0.4, 24), M.ceramica);
+  taza.scale.set(1, 1, 0.8); taza.position.set(3.0, Y_VESTIBULO + 0.2, wW - 0.35); g.add(taza);
+  g.add(caja(M.ceramica, 3.12, 3.28, Y_VESTIBULO + 0.3, Y_VESTIBULO + 0.7, wW - 0.55, wW - 0.15, 0.03));
+
+  // Vestíbulo: armario alto a babor.
+  const wA = anchoInterior(2.3, Y_VESTIBULO + 0.02);
+  g.add(caja(M.roble, 2.3, X_ARMADOR - 0.02, Y_VESTIBULO, 1.95, -wA + 0.05, -0.75));
+  g.add(caja(M.inox, 2.28, 2.3, 0.8, 1.2, -0.95, -0.93));
+
+  // Camarote de armador: cama de isla que se estrecha hacia proa, mesillas y armarios.
+  const yBase = Y_ARMADOR + 0.33, wCama = x => Math.min(0.8, anchoInterior(x, yBase) - 0.28);
+  const cama = [];
+  for (let i = 0; i <= 12; i++) { const x = lerp(3.95, 5.95, i / 12); cama.push({ x, z: -wCama(x) }); }
+  for (let i = 12; i >= 0; i--) { const x = lerp(3.95, 5.95, i / 12); cama.push({ x, z: wCama(x) }); }
+  g.add(new THREE.Mesh(losa(cama, Y_ARMADOR, yBase - Y_ARMADOR, 0), M.roble));
+  g.add(new THREE.Mesh(losa(cama.map(p => ({ x: p.x, z: p.z * 0.97 })), yBase, 0.22, 0.05), M.lino));
+  g.add(new THREE.Mesh(losa(cama.filter(p => p.x < 4.6), yBase + 0.17, 0.08, 0.03), M.tapizAcento)); // manta
+  for (const z of [-0.35, 0.35]) g.add(caja(M.lino, 5.35, 5.7, yBase + 0.2, yBase + 0.33, z - 0.25, z + 0.25, 0.06));
+  g.add(caja(M.tapiz, 5.95, 6.12, yBase + 0.1, yBase + 0.75, -0.45, 0.45, 0.05));   // cabecero
+  for (const lado of [-1, 1]) {
+    const repisa = [];
+    for (let i = 0; i <= 10; i++) { const x = lerp(4.3, 5.7, i / 10); repisa.push({ x, z: lado * anchoInterior(x, 0.6) }); }
+    for (let i = 10; i >= 0; i--) { const x = lerp(4.3, 5.7, i / 10); repisa.push({ x, z: lado * (anchoInterior(x, 0.6) - 0.26) }); }
+    g.add(new THREE.Mesh(losa(repisa, 0.57, 0.05, 0), M.roble));
+    const wa = anchoInterior(3.85, Y_ARMADOR + 0.02);
+    g.add(caja(M.roble, X_ARMADOR + 0.02, 3.85, Y_ARMADOR, PROA_HUECO.suelo - 0.02,
+      lado > 0 ? 0.5 : -wa, lado > 0 ? wa : -0.5));
+  }
+  const tecnico = new THREE.MeshStandardMaterial({ color: 0x8d9296, roughness: 0.8 });
+  g.add(new THREE.Mesh(plano(contornoCubierta(X_ESPEJO, X_COMEDOR, -0.2), -0.2), tecnico));
+  for (const z of MOTORES_Z) {
+    // Los de fuera van más altos: ahí el fondo en V ya ha subido.
+    const yBajo = Math.abs(z) > 1 ? 0.0 : -0.2;
+    g.add(caja(M.motor, -5.25, -4.2, yBajo, 0.2, z - 0.24, z + 0.24, 0.06));      // carcasa baja
+    g.add(caja(M.motor, -5.35, -4.15, 0.2, 1.25, z - 0.28, z + 0.28, 0.15));        // capota
+    g.add(caja(M.inox, -4.16, -4.14, 0.9, 0.98, z - 0.18, z + 0.18));
+  }
+  for (const z of [-1.0, 1.0]) g.add(caja(M.inox, -3.7, -1.9, -0.2, 0.5, z - 0.45, z + 0.45, 0.08));   // tanques
+  return g;
+}
+
+/* ===================== Herrajes, ancla y luces ===================== */
+function crearHerrajes(M) {
+  const g = new THREE.Group(); g.name = 'yate_herrajes';
+  // Cornamusas en la regala.
+  for (const x of [-5.2, -2.0, 2.9, 6.3]) for (const lado of [-1, 1]) {
+    const s = sDeX(x), y = regalaY(x), z = lado * (regalaZ(s) - (x > X_PROA ? 0.14 : 0.05));
+    g.add(caja(M.inox, x - 0.12, x + 0.12, y, y + 0.035, z - 0.02, z + 0.02, 0.01));
+    g.add(caja(M.inox, x - 0.03, x + 0.03, y, y + 0.03, z - 0.02, z + 0.02));
+  }
+  // Tapa del pozo del ancla y escotillas de proa.
+  g.add(new THREE.Mesh(plano(rectRedondeado(6.35, 6.85, 0.3, 0.25, 0.05, 0.05), regalaY(6.6) + 0.01), M.negro));
+  // Molinete del ancla junto a la tapa del pozo.
+  const molinete = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.1, 0.12, 20), M.inox);
+  molinete.position.set(6.2, regalaY(6.2) + 0.06, 0); g.add(molinete);
+  g.add(caja(M.inox, 6.9, 7.3, regalaY(7.0) + 0.004, regalaY(7.0) + 0.02, -0.05, 0.05));   // guía de cadena
+  // Luz de tope blanca sobre el mástil del radar.
+  const yT = Y_TECHO + 0.284;
+  g.add(barra(V(-3.9, yT, 0), V(-3.9, yT + 0.75, 0), 0.03, 0.03, M.negro));
+  const tope = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.08, 12), M.led);
+  tope.position.set(-3.9, yT + 0.79, 0); g.add(tope);
+  // Ancla con su soporte, asomando por la roda.
+  const yA = 2.1, xR = X_RODA + LANZAMIENTO_RODA * yA / 2.36;
+  g.add(caja(M.negro, xR - 0.4, xR + 0.35, yA - 0.05, yA + 0.05, -0.07, 0.07, 0.02));
+  g.add(barra(V(xR + 0.3, yA - 0.02, 0), V(xR + 0.62, yA - 0.28, 0), 0.06, 0.05, M.negro));
+  const una = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.34, 4), M.negro);
+  una.position.set(xR + 0.66, yA - 0.38, 0); una.rotation.z = Math.PI * 0.8; una.scale.z = 0.5;
+  g.add(una);
+  // Luces de navegación.
+  for (const lado of [-1, 1]) {
+    const x = 1.2, z = lado * (W_TIMONERA + 0.01);
+    g.add(caja(lado < 0 ? M.rojo : M.verde, x - 0.08, x + 0.08, 2.0, 2.04, z - 0.01, z + 0.01));
+  }
+  return g;
+}
+
+/* ===================== Fuerabordas escondidos ===================== */
+// Los motores van dentro del casco bajo el solárium; solo asoman las colas.
+function crearColas(M) {
+  const g = new THREE.Group(); g.name = 'yate_colas_motor';
+  for (const z of MOTORES_Z) {
+    const x = -4.65;
+    const pierna = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.07, 0.75, 20), M.motor);
+    pierna.scale.set(2.4, 1, 0.55); pierna.position.set(x, -0.475, z); g.add(pierna);
+    g.add(caja(M.motor, x - 0.35, x + 0.2, -0.62, -0.6, z - 0.16, z + 0.16));
+    const torpedo = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.38, 6, 16), M.motor);
+    torpedo.rotation.z = Math.PI / 2; torpedo.position.set(x, -0.8, z); g.add(torpedo);
+    g.add(caja(M.motor, x - 0.12, x + 0.08, -0.97, -0.84, z - 0.015, z + 0.015));
+    const buje = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.03, 0.14, 12), M.inox);
+    buje.rotation.z = Math.PI / 2; buje.position.set(x - 0.34, -0.8, z); g.add(buje);
+    for (let k = 0; k < 3; k++) {
+      const pala = new THREE.Mesh(new THREE.CircleGeometry(0.11, 16), M.inox);
+      pala.scale.set(0.5, 1, 1);
+      const a = k * Math.PI * 2 / 3;
+      pala.position.set(x - 0.33, -0.8 + 0.12 * Math.cos(a), z + 0.12 * Math.sin(a));
+      pala.rotation.set(a, Math.PI / 2 + 0.5, 0, 'XYZ');
+      g.add(pala);
+    }
+  }
+  return g;
+}
+
+/* ===================== Ensamblado ===================== */
+function crearYateD50({ colorCasco = '#f1f0ec' } = {}) {
+  const M = crearMateriales(colorCasco);
+  const yate = new THREE.Group();
+  yate.name = 'yate_d50_coupe';
+  const techo = crearTecho(M);
+  const partes = {
+    casco: crearCasco(M), cubiertas: crearCubiertas(M), timonera: crearTimonera(M), salon: crearSalon(M),
+    techo, muebles: crearMuebles(M), herrajes: crearHerrajes(M), interior: crearInterior(M), colas: crearColas(M),
+  };
+  yate.add(...Object.values(partes));
+  yate.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  yate.userData.materiales = M;
+  yate.userData.eslora = 14.9;
+  yate.userData.manga = 4.4;
+  const bandera = techo.userData.bandera, base = bandera.userData.base;
+  // Corte para ver dentro: 'Timonera' quita techo y cristales; 'Camarotes' deja solo el casco
+  // y la cubierta inferior.
+  const OCULTAS = { Exterior: [], Timonera: ['techo', 'timonera'],
+    Camarotes: ['techo', 'timonera', 'salon', 'cubiertas', 'muebles', 'herrajes'] };
+  yate.userData.ponCorte = nivel => {
+    for (const [nombre, parte] of Object.entries(partes)) parte.visible = !OCULTAS[nivel].includes(nombre);
+  };
+  yate.userData.actualiza = t => {
+    const pa = bandera.geometry.attributes.position;
+    for (let i = 0; i < pa.count; i++) {
+      const x = base[i * 3], y = base[i * 3 + 1];
+      pa.setZ(i, 0.05 * Math.sin(7 * x + 6 * t + y * 2) * (-x / 0.6));
+    }
+    pa.needsUpdate = true;
+    bandera.geometry.computeVertexNormals();
+  };
+  return yate;
+}
+
+// Plano de formas, para quien necesite la forma del casco sin la malla (el mar la hornea
+// para sus shaders). Mismo marco que el modelo: x hacia proa, y = 0 en la flotación.
+const formasD50 = { xEspejo: X_ESPEJO, xRoda: X_RODA, xBase, quillaY, regalaY, costadoZ };
+return { crearYateD50, formasD50 };
+})(THREE, yateRoundedBoxGeometry);
+/* YATE:FIN */
 
 /* =========================================================================
    OCÉANO FFT  —  Simulación espectral de oleaje (Tessendorf 2001)
@@ -161,6 +1063,7 @@ const P = {
   // Flotación y estela (§4.6)
   flotadores: true,
   tipoBarco: 'velero',
+  pilotar: false,
   interaccion: true,
   velBarco: 7.0,
   intensidadEstela: 0.8,
@@ -4224,7 +5127,10 @@ function aligeraVelero(sb, moviles){
       transparent: m.transparent, opacity: m.transparent ? Math.max(m.opacity, 0.96) : m.opacity,
       side: m.side, depthWrite: m.depthWrite,
       emissive: m.emissive, emissiveIntensity: m.emissiveIntensity }));
-    return estandar.get(m);
+    // El casco del yate pinta el antiincrustante en onBeforeCompile: se conserva.
+    const n = estandar.get(m);
+    n.onBeforeCompile = m.onBeforeCompile; n.customProgramCacheKey = m.customProgramCacheKey;
+    return n;
   };
   sb.updateMatrixWorld(true);
   const inv = new THREE.Matrix4().copy(sb.matrixWorld).invert(), rel = new THREE.Matrix4();
@@ -4254,6 +5160,27 @@ function aligeraVelero(sb, moviles){
   sb.add(fijo);
 }
 
+/* Yate De Antonio D50 Coupé de 15 m (yate/d50.js, incrustado como YATE). Mismo giro que
+   el velero: su proa (+X) queda en +z. Sin la cubierta inferior (camarotes y sala de
+   máquinas): tras los ventanales tintados del casco no se ve. Lo estático se funde por
+   material con aligeraVelero; la bandera, que ondea, queda aparte. */
+function creaYate(){
+  const y = YATE.crearYateD50();
+  y.remove(y.getObjectByName('yate_interior'));
+  y.rotation.y = -PI / 2;
+  const techo = y.getObjectByName('yate_techo');
+  const g = new THREE.Group();
+  g.add(y);
+  // La caja del techo (sombra de la cabina) se mide antes de fundir: después queda vacío.
+  // Solo la losa (primer hijo): con el mástil de radar y las antenas el plano de sombra
+  // subía a 5.1 m y la sombra caía suelta, lejos del barco.
+  g.updateMatrixWorld(true);
+  g.userData.techo = new THREE.Box3().setFromObject(techo.children[0]);
+  g.userData.actualiza = y.userData.actualiza;
+  aligeraVelero(y, [techo.userData.bandera]);
+  return g;
+}
+
 const TIPOS_BARCO = {
   lancha: {
     crea: creaLancha,
@@ -4269,7 +5196,7 @@ const TIPOS_BARCO = {
     velas: false, helice: 1, eslora: 5.5,
     dFlot: 2.2, dLat: 2.2, muestreo: [4.5, 3.8, 1.8],
     proa: { z: 2.2, largo: 0.8, semi: 0.55 },
-    reguero: 1.1, factorEstela: 1, radioRefl: 4,
+    reguero: 1.1, factorEstela: 1, radioRefl: 4, vMax: 15,
     cabina: [-0.3, 0.62, 0.85, 1.1],
     // Una lancha que planea se levanta sobre el agua: la sustentación dinámica le quita
     // calado a medida que sube el Froude. Con el calado estático de 0.45 m a 7 m/s la
@@ -4285,12 +5212,36 @@ const TIPOS_BARCO = {
     // Con la huella entera del casco (10 × 3 m) 0.4 m levantaba una ola de aleta de
     // más de un metro a 6 kn; 0.2 la deja en el orden de los ~0.3 m de un crucero de 12 m.
     calado: () => 0.2
+  },
+  yate: {
+    crea: creaYate,
+    forma: {
+      z0: YATE.formasD50.xEspejo, z1: YATE.formasD50.xRoda,
+      semimanga: (t, y) => YATE.formasD50.costadoZ(YATE.formasD50.xBase(t), y),
+      fondo: t => YATE.formasD50.quillaY(t), regala: t => YATE.formasD50.regalaY(YATE.formasD50.xBase(t))
+    },
+    velas: false, helice: 1, factorEstela: 1, radioRefl: 12,
+    // 4 fuerabordas: ~40 kn de punta.
+    vMax: 20,
+    // Mismo modelo que la lancha (la sustentación le quita calado al subir el Froude),
+    // con la huella de 13 × 4 m. Medido: ola a 20 m de 0.36 m a 10 kn, 0.41 a 19 y 0.18
+    // planeando a 29; con 0.3 m de calado en reposo salía la de la lancha de 5.5 m.
+    calado: Fr => 0.6 / (1 + Math.pow(Fr / 1.0, 2)),
+    // Sin golpe del casco (ver pasoSimLocal): con esta huella el calado extra al hundirse
+    // realimentaba la arfada; parado en calma subía y bajaba 0.2 m de desviación, 0.12 sin él.
+    golpe: 0,
+    // Asiento de planeo: la proa sube hasta ~5° en la joroba (Fr ≈ 0.55, el casco
+    // trepa su propia ola) y se queda en ~2.5° planeando; el casco sale ~0.3 m del agua.
+    // Trimado negativo = proa arriba (rotation.x del marco del casco).
+    asiento: Fr => [-(0.085 * Math.exp(-Math.pow((Fr - 0.55) / 0.28, 2)) + 0.045 * _sstep(0.35, 1.0, Fr)),
+                    0.3 * _sstep(0.5, 1.3, Fr)]
   }
 };
 
 // Completa un tipo con lo que se mide sobre su modelo (solo el velero lo necesita).
 function preparaTipo(tipo){
   tipo.modelo = tipo.crea();
+  if (tipo.crea === creaYate) mideYate(tipo);
   if (!tipo.velas) return;
   const sb = tipo.modelo.getObjectByName('Sailboat'), p = sb.profile;
   tipo.sb = sb;
@@ -4326,7 +5277,31 @@ function preparaTipo(tipo){
   aligeraVelero(sb, ['velero_pivote_mayor', 'velero_espejo_foque', 'velero_escota'].map(n => sb.getObjectByName(n)));
 }
 
+// Lo mismo que el velero mide sobre su perfil, sobre el plano de formas del yate.
+function mideYate(tipo){
+  const f = tipo.forma, zDe = t => f.z0 + (f.z1 - f.z0) * t;
+  let t0 = 1, t1 = 0, semiF = 0;
+  for (let i = 0; i <= 200; i++){
+    const t = i / 200, w = f.semimanga(t, 0);
+    if (w > 0.05){ t0 = Math.min(t0, t); t1 = Math.max(t1, t); semiF = Math.max(semiF, w); }
+  }
+  const zPopa = zDe(t0), zProa = zDe(t1);
+  tipo.eslora = zProa - zPopa;
+  tipo.dFlot = 0.35 * tipo.eslora; tipo.dLat = 0.8 * semiF;
+  tipo.muestreo = [zProa + 0.8, -zPopa + 0.5, semiF + 0.4];
+  // Rocío: planeando, el agua se abre por los costados de la proa hacia media eslora.
+  // Cada partícula es un grumo de rocío (×3, y 6 veces más), no una gota: a 20-40 m de cámara las gotas
+  // de 1.5-4.5 cm quedaban por debajo del píxel y no se veía nada.
+  tipo.proa = { z: 2.5, largo: 2.5, semi: f.semimanga((3.75 - f.z0) / (f.z1 - f.z0), 0) + 0.1, tam: 3, n: 6 };
+  tipo.reguero = 0.8 * f.semimanga(0.02, 0);
+  const cab = tipo.modelo.userData.techo;
+  tipo.cabina = [(cab.min.z + cab.max.z) / 2, (cab.max.x - cab.min.x) / 2, (cab.max.z - cab.min.z) / 2, cab.max.y];
+}
+
 const barco = new THREE.Group();
+// Rumbo, luego cabeceo y balanceo en ejes del casco. Con el orden XYZ por defecto el
+// cabeceo giraba sobre la x del mundo: navegando hacia ±x se volvía balanceo.
+barco.rotation.order = 'YXZ';
 scene.add(barco);
 let tipoBarco = null;
 
@@ -4597,8 +5572,8 @@ function pasoSimLocal(dt){
   // Golpe del casco: cuando el agua sube más deprisa que el barco (o el barco cae sobre
   // ella) el casco va más hundido que en equilibrio, y ese cambio de calado genera onda.
   const hundBarco = barco.userData.hPrev !== undefined
-    ? Math.max(-0.15, Math.min(0.35, barco.userData.hPrev - barco.position.y)) : 0;
-  simComun.uCaladoBarco.value = Math.max(tipoBarco.calado(Fr) + hundBarco * 0.8, 0.02);
+    ? Math.max(-0.15, Math.min(0.35, barco.userData.hPrev - (barco.position.y - (barco.userData.alza || 0)))) : 0;
+  simComun.uCaladoBarco.value = Math.max(tipoBarco.calado(Fr) + hundBarco * (tipoBarco.golpe ?? 0.8), 0.02);
   simEspuma.uniforms.uVelBarco.value = estadoBarco.vel;
   const rv = P.direccionViento * PI / 180, der = P.derivaEspuma * SIM_DT;
   simEspuma.uniforms.uDeriva.value.set(Math.cos(rv) * der, Math.sin(rv) * der);
@@ -4719,12 +5694,13 @@ const estadoBarco = { ang: 0.6, x: 0, z: -30, dx: 0, dz: 1, vel: P.velBarco, nud
 const CENTRO_BARCO = { x: 0, z: -5 }, RADIO_BARCO = 40;
 // Radio de la derrota para la estela analítica: la lancha va en círculo; el velero en
 // bordadas y tramos rectos, que se aproximan como recta (0).
-const radioDerrota = () => (tipoBarco && tipoBarco.velas) ? 0 : RADIO_BARCO;
+const radioDerrota = () => (tipoBarco && (tipoBarco.velas || P.pilotar)) ? 0 : RADIO_BARCO;
 
 // Apoya un flotador sobre el mar: arfada al centro y cabeceo/balanceo por
 // diferencias proa-popa y entre costados, todo suavizado para no vibrar. `d` es la
 // distancia de muestreo a proa y popa, `dLat` a los costados; userData.escora se
-// suma al balanceo (escora del velero por el viento).
+// suma al balanceo (escora del velero por el viento); userData.alza y trimado son el
+// asiento de planeo (casco más alto y proa arriba).
 function posaFlotador(obj, x, z, hx, hz, d, dt, dLat = d){
   // Olas locales (simulación de interacción) leídas de la GPU con un fotograma de
   // retraso, en puntos fuera del objeto: centro, proa, popa, estribor, babor.
@@ -4740,18 +5716,18 @@ function posaFlotador(obj, x, z, hx, hz, d, dt, dLat = d){
   // contacto. Suavizada para que no parpadee.
   const u = obj.userData;
   if (dt > 0 && u.hPrev !== undefined){
-    const a = Math.min(1.5, Math.abs(hC - obj.position.y) * 1.5 + Math.abs(hC - u.hPrev) / dt * 0.25);
+    const a = Math.min(1.5, Math.abs(hC - (obj.position.y - (u.alza || 0))) * 1.5 + Math.abs(hC - u.hPrev) / dt * 0.25);
     u.agit = (u.agit || 0) + (a - (u.agit || 0)) * Math.min(1, dt * 3);
   }
   u.hPrev = hC;
-  obj.position.set(x, obj.position.y + (hC - obj.position.y) * k, z);
+  obj.position.set(x, obj.position.y + (hC + (u.alza || 0) - obj.position.y) * k, z);
   const cabeceo = Math.max(-0.6, Math.min(0.6, Math.atan2(hA - hF, 2 * d)));
   // rotation.z > 0 hunde el costado −x (estribor): el casco sigue la superficie, así
   // que con el agua más alta en estribor el ángulo es negativo. (Antes el signo iba al
   // revés y el barco se tumbaba hacia la ola.)
   const balanceo = Math.max(-0.6, Math.min(0.6, Math.atan2(hB - hE, 2 * dLat)));
   obj.rotation.y = Math.atan2(hx, hz);
-  obj.rotation.x += (cabeceo - obj.rotation.x) * k;
+  obj.rotation.x += (cabeceo + (u.trimado || 0) - obj.rotation.x) * k;
   obj.rotation.z += (balanceo + (u.escora || 0) - obj.rotation.z) * k;
 }
 
@@ -4870,6 +5846,54 @@ function rumboVelero(dt){
   e.dx = Math.cos(hNuevo); e.dz = Math.sin(hNuevo);
 }
 
+/* Piloto a mano (lancha y yate): W/S o ↑/↓ suben y bajan la velocidad pedida, A/D o
+   ←/→ meten timón a babor o a estribor; al soltar, el timón vuelve al centro. */
+const piloto = { teclas: new Set(), vObj: 0, timon: 0, x: 0, z: 0 };
+const TECLAS_PILOTO = { w: 'avante', arrowup: 'avante', s: 'atras', arrowdown: 'atras',
+                        a: 'babor', arrowleft: 'babor', d: 'estribor', arrowright: 'estribor' };
+addEventListener('keydown', e => {
+  const t = TECLAS_PILOTO[e.key.toLowerCase()];
+  if (!t || !P.pilotar || e.target.tagName === 'INPUT') return;
+  piloto.teclas.add(t); e.preventDefault();
+});
+addEventListener('keyup', e => piloto.teclas.delete(TECLAS_PILOTO[e.key.toLowerCase()]));
+addEventListener('blur', () => piloto.teclas.clear());
+function pilota(tipo, dt){
+  const e = estadoBarco, k = piloto.teclas;
+  const mando = (k.has('avante') ? 1 : 0) - (k.has('atras') ? 1 : 0);
+  piloto.vObj = Math.min(tipo.vMax, Math.max(0, piloto.vObj + mando * 4 * dt));
+  const pide = (k.has('babor') ? 1 : 0) - (k.has('estribor') ? 1 : 0);
+  const paso = (pide ? 1.5 : 3) * dt;
+  piloto.timon += Math.max(-paso, Math.min(paso, pide - piloto.timon));
+  // Acelera en ~3 s y frena en ~5: sin marcha atrás, lo para el arrastre.
+  e.vel += (piloto.vObj - e.vel) * (1 - Math.exp(-dt / (piloto.vObj > e.vel ? 3 : 5)));
+  // Radio de giro de ~60 m con todo el timón a toda máquina; parado no gobierna. Bajar
+  // el ángulo del rumbo lleva la proa hacia babor (+x del casco, (dz, −dx) en el mundo).
+  const h = Math.atan2(e.dz, e.dx) - piloto.timon * 0.33 * Math.tanh(e.vel / 4) * dt;
+  e.dx = Math.cos(h); e.dz = Math.sin(h);
+  e.x += e.dx * e.vel * dt; e.z += e.dz * e.vel * dt;
+  // Un casco en V planeando escora hacia dentro de la curva (~7° a la banda y a toda
+  // máquina). rotation.z < 0 hunde babor.
+  const escora = -piloto.timon * 0.12 * _sstep(3, 12, e.vel);
+  barco.userData.escora += (escora - barco.userData.escora) * Math.min(1, dt * 2);
+}
+// Al empezar a pilotar la cámara se pone detrás del barco; al dejarlo, el barco sigue
+// en círculo desde donde está: el círculo nuevo pasa por él con su rumbo.
+function ponPiloto(v){
+  const e = estadoBarco;
+  if (v){
+    piloto.vObj = e.vel; piloto.x = e.x; piloto.z = e.z;
+    const d = 2.2 * tipoBarco.eslora + 8;
+    controls.target.set(e.x, 2, e.z);
+    camera.position.set(e.x - e.dx * d, 0.4 * d, e.z - e.dz * d);
+  } else {
+    e.ang = Math.atan2(-e.dx, e.dz);
+    CENTRO_BARCO.x = e.x - Math.cos(e.ang) * RADIO_BARCO;
+    CENTRO_BARCO.z = e.z - Math.sin(e.ang) * RADIO_BARCO;
+  }
+  document.getElementById('hPiloto').hidden = !v;
+}
+
 function actualizaBarco(dt){
   const tipo = tipoBarco, e = estadoBarco;
   let giro = 0;
@@ -4877,6 +5901,8 @@ function actualizaBarco(dt){
     if (dt > 0) rumboVelero(dt);
     giro = navegaVelero(tipo, dt);
     e.x += e.dx * e.vel * dt; e.z += e.dz * e.vel * dt;
+  } else if (P.pilotar){
+    pilota(tipo, dt);
   } else {
     e.vel = P.velBarco; barco.userData.escora = 0;
     e.ang += (e.vel / RADIO_BARCO) * dt;
@@ -4886,6 +5912,9 @@ function actualizaBarco(dt){
     e.dx = -Math.sin(a); e.dz = Math.cos(a);
   }
   e.nudos = +(e.vel * 1.9438).toFixed(1);
+  const [trimado, alza] = tipo.asiento ? tipo.asiento(e.vel / Math.sqrt(9.81 * tipo.eslora)) : [0, 0];
+  barco.userData.trimado = trimado; barco.userData.alza = alza;
+  if (tipo.modelo.userData.actualiza) tipo.modelo.userData.actualiza(performance.now() / 1000);
   // El casco apunta con el abatimiento; la derrota (y la estela) siguen el círculo.
   const c = Math.cos(giro), s = Math.sin(giro);
   posaFlotador(barco, e.x, e.z, e.dx * c + e.dz * s, -e.dx * s + e.dz * c, tipo.dFlot, dt, tipo.dLat);
@@ -5225,15 +6254,16 @@ function actualizaGotas(dt){
   const vb = estadoBarco.vel;
   if (P.flotadores && vb > 2.5){
     const agit = barco.userData.agit || 0, pr = tipoBarco.proa;
-    gotas.acumProa += dt * vb * (6 + 70 * agit * agit);
-    const hx = estadoBarco.dx, hz = estadoBarco.dz, y0 = barco.position.y;
+    gotas.acumProa += dt * vb * (6 + 70 * agit * agit) * (pr.n || 1);
+    // A ras de agua: sin el alzado de planeo, que sube el casco pero no el agua.
+    const hx = estadoBarco.dx, hz = estadoBarco.dz, y0 = barco.position.y - (barco.userData.alza || 0);
     while (gotas.acumProa >= 1){
       gotas.acumProa -= 1;
       const lado = Math.random() < 0.5 ? -1 : 1, fondo = pr.z + Math.random() * pr.largo;
       const px = estadoBarco.x + hx * fondo - hz * lado * pr.semi, pz = estadoBarco.z + hz * fondo + hx * lado * pr.semi;
       const vl = vb * (0.15 + 0.2 * Math.random()), vv = vb * (0.12 + 0.25 * Math.random()) * (0.6 + agit);
       lanzaGota(px, y0 + 0.1, pz, hx * vb * 0.5 - hz * lado * vl, vv, hz * vb * 0.5 + hx * lado * vl,
-                0.015 + 0.03 * Math.random());
+                (0.015 + 0.03 * Math.random()) * (pr.tam || 1));
     }
     gotasGeo.attributes.aTam.needsUpdate = true;
   }
@@ -5878,7 +6908,7 @@ gTiempo.close();
 
 const gFlota = gui.addFolder('Flotación y estela');
 gFlota.add(P, 'flotadores').name('mostrar boya y barco');
-gFlota.add(P, 'tipoBarco', { 'velero de 12 m': 'velero', 'lancha de 5.5 m': 'lancha' })
+gFlota.add(P, 'tipoBarco', { 'velero de 12 m': 'velero', 'lancha de 5.5 m': 'lancha', 'yate D50 de 15 m': 'yate' })
   .name('barco').onChange(v => ponBarco(v));
 gFlota.add(P, 'velBarco', 0, 12, 0.1).name('velocidad de la lancha (m/s)');
 gFlota.add(estadoBarco, 'nudos').name('velocidad actual (nudos)').listen().disable();
@@ -6023,8 +7053,9 @@ gBasico.add(actions, 'preajuste', Object.keys(PRESETS)).name('preajuste').onChan
 gBasico.add(actions, 'calidad', Object.keys(CALIDADES)).name('calidad').onChange(aplicaCalidad);
 gBasico.add(P, 'tipoCielo', Object.keys(TIPOS_CIELO)).name('tipo de cielo').onChange(aplicaCielo);
 gBasico.add(P, 'region', Object.keys(REGIONES)).name('región').onChange(aplicaCielo);
-gBasico.add(P, 'tipoBarco', { 'velero de 12 m': 'velero', 'lancha de 5.5 m': 'lancha' })
+gBasico.add(P, 'tipoBarco', { 'velero de 12 m': 'velero', 'lancha de 5.5 m': 'lancha', 'yate D50 de 15 m': 'yate' })
   .name('barco').onChange(v => ponBarco(v));
+gBasico.add(P, 'pilotar').name('pilotar (lancha o yate)').onChange(ponPiloto);
 gBasico.add(P, 'noche', 0, 1, 0.01).name('noche (sol → luna)');
 gBasico.add(P, 'buceo').name('bucear (cruzar la superficie)');
 gBasico.add(actions, 'sumergirse').name('sumergirse');
@@ -6093,6 +7124,14 @@ function frame(){
   // los flotadores la suavizan igual y a 30 fps sigue llegando a 15 Hz.
   if ((++cuentaMuestreo & 1) === 0) muestreaOlasLocales();
   if (P.flotadores){ actualizaBarco(dtEsc); actualizaBoya(dtEsc); }
+  // Pilotando, la cámara se traslada con el barco (se sigue pudiendo orbitar), y con
+  // ella la zona de simulación local, que va a donde mira.
+  if (P.pilotar && !tipoBarco.velas){
+    const mx = estadoBarco.x - piloto.x, mz = estadoBarco.z - piloto.z;
+    camera.position.x += mx; camera.position.z += mz;
+    controls.target.x += mx; controls.target.z += mz;
+  }
+  piloto.x = estadoBarco.x; piloto.z = estadoBarco.z;
   actualizaGotas(dtEsc);
   gotasMesh.visible = P.flotadores;
   waterUniforms.uEstelaA.value.set(estadoBarco.x, estadoBarco.z, estadoBarco.dx, estadoBarco.dz);
@@ -6323,6 +7362,7 @@ function frame(){
   if (fpsAcc > 0.5){
     elFps.textContent = Math.round(fpsCount / fpsAcc) + ' fps';
     elHs.textContent = 'Hs ≈ ' + hsValue.toFixed(2) + ' m';
+    if (P.pilotar) document.getElementById('hNudos').textContent = estadoBarco.nudos.toFixed(0) + ' kn';
     fpsAcc = 0; fpsCount = 0;
   }
 }

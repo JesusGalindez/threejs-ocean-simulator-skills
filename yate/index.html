@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yate D50 Coupé</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #ece6dc; font-family: -apple-system, Helvetica, Arial, sans-serif; }
+  canvas { display: block; }
+  #rotulo { position: fixed; left: 16px; top: 14px; color: #3a3632; font-size: 13px; line-height: 1.4; pointer-events: none; }
+  #rotulo b { font-size: 15px; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="rotulo"><b>De Antonio D50 Coupé</b><br>14,9 m × 4,4 m · modelo procedural</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import GUI from 'three/addons/libs/lil-gui.module.min.js';
+import { crearYateD50 } from './d50.js';
+
+const params = new URLSearchParams(location.search);
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: params.has('captura') });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const escena = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+escena.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camara = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.1, 400);
+const controles = new OrbitControls(camara, renderer.domElement);
+controles.enableDamping = true;
+camara.near = 0.05;
+
+const sol = new THREE.DirectionalLight(0xfff4e6, 2.2);
+sol.position.set(8, 20, 10);
+sol.castShadow = true;
+sol.shadow.mapSize.set(2048, 2048);
+Object.assign(sol.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 70 });
+sol.shadow.bias = -0.0004;
+sol.shadow.normalBias = 0.02;
+escena.add(sol, new THREE.HemisphereLight(0xdfe8f0, 0x8a8070, 0.5));
+
+// Fondo de estudio: el yate flota sobre una sombra, como el render del fabricante.
+const suelo = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.ShadowMaterial({ opacity: 0.28 }));
+suelo.rotation.x = -Math.PI / 2; suelo.position.y = -1.6; suelo.receiveShadow = true;
+// Agua lisa para ver la flotación.
+const agua = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshPhysicalMaterial({
+  color: 0x0f3f4c, roughness: 0.08, metalness: 0.0, transparent: true, opacity: 0.9,
+}));
+agua.rotation.x = -Math.PI / 2; agua.receiveShadow = true;
+escena.add(suelo, agua);
+
+let yate;
+const estado = { color: 'Blanco', fondo: params.get('fondo') === 'mar' ? 'Mar' : 'Estudio', vista: 'Aérea 3/4', giro: false,
+  corte: params.get('corte') || 'Exterior' };
+const COLORES = { Blanco: '#f1f0ec', Gris: '#b9bdbd', Crema: '#ece6d2', Azul: '#23344a' };
+function construye() {
+  if (yate) { escena.remove(yate); yate.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); }
+  yate = crearYateD50({ colorCasco: COLORES[estado.color] });
+  escena.add(yate);
+  yate.userData.ponCorte(estado.corte);
+}
+function aplicaFondo() {
+  const mar = estado.fondo === 'Mar';
+  agua.visible = mar; suelo.visible = !mar;
+  escena.background = new THREE.Color(mar ? 0xa9c3d3 : 0xece6dc);
+}
+
+const VISTAS = {
+  'Perfil':        { pos: [0.3, 1.6, 31], obj: [0.3, 1.6, 0] },
+  'Aérea 3/4':     { pos: [15, 13, -11], obj: [-0.5, 1.2, 0] },
+  'Proa baja':     { pos: [6, 2.2, -18], obj: [0.5, 1.4, 0] },
+  'Navegando':     { pos: [4, 2.6, 22], obj: [0.3, 1.4, 0] },
+  'Popa 3/4':      { pos: [-17, 7, 11], obj: [-1, 1.4, 0] },
+  'Motores':       { pos: [-10, -1.2, 6], obj: [-4.6, -0.5, 0] },
+  'Planta':        { pos: [0, 40, 0.01], obj: [0, 0, 0] },
+  'Interior':      { pos: [4, 16, 9], obj: [1.8, 0.2, 0] },
+  // Vistas desde dentro, con gran angular.
+  'En la timonera':{ pos: [-0.1, 2.85, -0.9], obj: [2.2, 2.3, 0.6], fov: 65 },
+  'En el camarote':{ pos: [3.45, 1.6, -0.25], obj: [6, 0.75, 0.1], fov: 65 },
+  'En el comedor': { pos: [0.6, 0.95, 0.2], obj: [-1.5, 0.3, 0], fov: 65 },
+};
+function ponVista(nombre) {
+  const v = VISTAS[nombre];
+  camara.fov = v.fov || 30; camara.updateProjectionMatrix();
+  camara.position.set(...v.pos); controles.target.set(...v.obj); controles.update();
+}
+
+construye(); aplicaFondo(); ponVista(estado.vista);
+
+if (!params.has('captura')) {
+  const gui = new GUI({ title: 'Yate' });
+  gui.add(estado, 'vista', Object.keys(VISTAS)).name('Vista').onChange(ponVista);
+  gui.add(estado, 'color', Object.keys(COLORES)).name('Color del casco').onChange(construye);
+  gui.add(estado, 'corte', ['Exterior', 'Timonera', 'Camarotes']).name('Ver interior')
+    .onChange(v => yate.userData.ponCorte(v));
+  gui.add(estado, 'fondo', ['Estudio', 'Mar']).name('Fondo').onChange(aplicaFondo);
+  gui.add(estado, 'giro').name('Girar').onChange(v => controles.autoRotate = v);
+}
+
+addEventListener('resize', () => {
+  camara.aspect = innerWidth / innerHeight; camara.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const reloj = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  yate.userData.actualiza(reloj.getElapsedTime());
+  controles.update();
+  renderer.render(escena, camara);
+});
+
+// Capturas para comparar con las fotos: ?captura=Perfil,Aérea 3/4&fondo=mar
+if (params.has('captura')) {
+  document.getElementById('rotulo').hidden = true;
+  const post = (ruta, cuerpo) => fetch(ruta, { method: 'POST', body: cuerpo });
+  const espera = ms => new Promise(r => setTimeout(r, ms));
+  addEventListener('error', e => post('/log', 'ERROR ' + e.message));
+  (async () => {
+    await espera(1500);
+    for (const nombre of params.get('captura').split(',')) {
+      ponVista(nombre);
+      await espera(400);
+      renderer.render(escena, camara);
+      await post('/png?n=' + encodeURIComponent(nombre), renderer.domElement.toDataURL('image/png'));
+    }
+    await post('/fin', '');
+  })().catch(e => post('/log', 'ERROR ' + e.stack));
+}
+</script>
+</body>
+</html>

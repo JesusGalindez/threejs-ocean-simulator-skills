@@ -3332,8 +3332,12 @@ float espumaContacto(vec3 p){
     // La agitación satura: con mar gruesa (agitación > 1) el anillo era una losa blanca
     // sólida alrededor del casco. Se limita y va por el camino del encaje, no del núcleo.
     float ag = min(uObjetos.y, 0.6);
-    float ancho = 0.25 + 0.5 * proa + 0.25 * ag;
-    e = exp(-d / ancho) * (0.35 + 1.0 * proa + 0.6 * ag) * popa;
+    // Planeando la proa va en seco y el agua toca el casco en la mitad de popa: allí el
+    // costado arrastra una banda blanca ancha a lo largo de la flotación (vídeo de
+    // referencia).
+    float plano = smoothstep(3.0, 10.0, uObjetos.w) * (1.0 - smoothstep(0.5, 0.8, t));
+    float ancho = 0.25 + 0.5 * proa + 0.25 * ag + 0.6 * plano;
+    e = exp(-d / ancho) * (0.35 + 1.0 * proa + 0.6 * ag + 1.1 * plano) * popa;
     // Delante de la roda el agua aún no ha tocado el casco: la espuma de proa se
     // abre hacia los costados, no en un círculo que se adelanta al barco.
     e *= exp(-max(lp.z - uCasco.x - uCasco.y, 0.0) / 0.25);
@@ -3579,6 +3583,22 @@ void main(){
       gradAire = length(vec2(texture2D(uSimEsp, uvs + vec2(tx, 0.0)).r - texture2D(uSimEsp, uvs - vec2(tx, 0.0)).r,
                              texture2D(uSimEsp, uvs + vec2(0.0, tx)).r - texture2D(uSimEsp, uvs - vec2(0.0, tx)).r))
                 / (2.0 * dx) * enZona;
+      // Hervideros: el agua batida bulle; la superficie se rompe en bultos de unos
+      // centímetros que aparecen y se deshacen y devuelven destellos (Tidewater los mete
+      // como remolinos en la simulación; aquí van a la normal). Dos octavas de ruido que
+      // derivan en sentidos distintos, más fuertes cuanto más aire hay.
+      if (aire > 0.02 && vDist < 150.0){
+        float hierve = smoothstep(0.03, 0.8, aire) * (1.0 - smoothstep(40.0, 150.0, vDist));
+        vec2 qa = vWorld.xz * 1.3 + vec2(uTiempoRacha * 0.7, -uTiempoRacha * 0.5);
+        vec2 qb = vWorld.xz * 3.1 - vec2(uTiempoRacha * 1.1, uTiempoRacha * 0.8);
+        const float h = 0.08;
+        vec2 ga = vec2(ruidoEspuma(qa + vec2(h, 0.0)) - ruidoEspuma(qa - vec2(h, 0.0)),
+                       ruidoEspuma(qa + vec2(0.0, h)) - ruidoEspuma(qa - vec2(0.0, h))) / (2.0 * h);
+        vec2 gb = vec2(ruidoEspuma(qb + vec2(h, 0.0)) - ruidoEspuma(qb - vec2(h, 0.0)),
+                       ruidoEspuma(qb + vec2(0.0, h)) - ruidoEspuma(qb - vec2(0.0, h))) / (2.0 * h);
+        // Bultos de ~5 cm en 0.8 m y de ~1.5 cm en 0.3 m: pendientes de 0.1-0.2.
+        slope += (ga * 1.3 * 0.05 + gb * 3.1 * 0.015) * hierve;
+      }
     }
   }
   // Anillos de impacto de la lluvia. Solo cerca: más allá de ~35 m son subpíxel.
@@ -3975,7 +3995,9 @@ void main(){
     // solo blanquea donde el aire es muy denso (el batido junto al objeto). Antes el
     // blanco solo salía a partir de 1.4 y el rastro se quedaba en velo.
     float frente = smoothstep(0.08, 0.35, gradAire) * smoothstep(0.05, 0.25, aire);
-    float blanco = max(frente * 0.55, smoothstep(1.2, 2.6, aire * fil) * 0.8);
+    // Blanca desde mucho menos aire: en el mar la estela junto al barco es espuma blanca
+    // sobre agua azul, no un velo gris (vídeo de referencia).
+    float blanco = max(frente * 0.55, smoothstep(0.45, 1.5, aire * fil) * 0.85);
     if (blanco > 0.0){
       float encA = gEnc > 0.0 ? mix(1.0, encajeEspuma(pA + uDerivaEspuma * 0.3, clamp(aire * 0.5, 0.0, 1.0)), gEnc) : 1.0;
       color = mix(color, foamShade, blanco * encA * 0.7 * uFoamOpacity);
@@ -5495,7 +5517,11 @@ function emiteRocioProa(tipo, dt){
     const cuantas = [
       c.nLanza,
       esMejor ? N * 0.12 * arrancando * (1 - rafaga * 0.5) : 0,
-      esMejor ? N * (0.06 * imp * _sstep(1.5, 5, c.rI) + 0.1 * rafaga) * arrancando : 0,
+      // Agua blanca de los impactos y, planeando, la cortina: el rocío de un casco rápido
+      // sale del pantoque como una masa blanca densa y baja a lo largo del costado (el
+      // vídeo de referencia), no como gotas sueltas.
+      // (la cortina, de todos los tramos mojados, cada uno según su demanda).
+      ((esMejor ? N * (0.06 * imp * _sstep(1.5, 5, c.rI) + 0.1 * rafaga) : 0) + c.nLanza * 0.45 * _sstep(5, 12, e.vel)) * arrancando,
       esMejor ? N * (0.04 * imp + 0.15 * rafaga) * arrancando : 0,
     ];
     const lotes = cuantas.map((q, k) => { cargas[k] += q; const m = Math.floor(cargas[k]); cargas[k] -= m; return m; });
@@ -5580,6 +5606,26 @@ function emiteChorro(tipo, dt){
     lanzadas += n;
   });
   rp.chorroLanzadas = (rp.chorroLanzadas || 0) + lanzadas;
+  // Batido de popa: detrás del espejo el agua que cierra el hueco y la que sale de las
+  // hélices se levanta en una masa blanca revuelta que se queda atrás (lo que más pesa en
+  // el vídeo de referencia). Agua blanca a lo ancho del espejo, más cuanto más rápido.
+  if (e.vel > 3){
+    rp.batido = (rp.batido || 0) + dt * 60 * (e.vel - 3) * (tipo.eslora / 12);
+    const n = Math.floor(rp.batido);
+    rp.batido -= n;
+    const semi = 0.75 * tipo.forma.semimanga(0.02, 0);
+    for (let i = 0; i < n; i++){
+      const lat = (Math.random() * 2 - 1) * semi;
+      // Detrás de la plataforma de baño (la del yate sobresale 1.73 m del espejo): el agua
+      // revuelta sale por debajo y asoma ahí; nacida antes, atravesaba la plataforma.
+      _eC.set(lat, 0, tipo.forma.z0 - 1.8 - Math.random() * 1.0).applyMatrix4(barco.matrixWorld);
+      const vl = (Math.random() * 2 - 1) * 0.8 + lat * 0.4;          // se abre hacia los lados
+      const ex = e.dz, ez = -e.dx;                                      // babor en el mundo
+      lanzaGota(_eC.x, agua + 0.05, _eC.z,
+                e.dx * e.vel * 0.55 + ex * vl, 1.2 + Math.random() * 1.8 * _sstep(3, 12, e.vel), e.dz * e.vel * 0.55 + ez * vl,
+                0.25 + 0.25 * Math.random(), agua - 0.05, BLANCA, 0.6 + 0.4 * Math.random());
+    }
+  }
 }
 
 /* Sombra del barco sobre el agua: mapa de sombra de su silueta real. Antes era un corte
@@ -6618,9 +6664,10 @@ void main(){
   if (vTipo > 0.5 && vTipo < 2.5){   // (GRUMO, 4, queda fuera: es una gota)
     // Lámina y agua blanca se rompen en hebras y racimos al envejecer: umbral de ruido
     // que sube con la edad (vVida baja de 1 a 0).
-    vec2 q = pc * (vTipo < 1.5 ? 2.5 : 5.0) + vSemilla * 37.0;
+    vec2 q = pc * (vTipo < 1.5 ? 2.5 : 6.0) + vSemilla * 37.0;
     float n = 0.65 * ruidoG(q) + 0.35 * ruidoG(q * 2.3 + 11.0);
-    float umbral = (1.0 - vVida) * 0.7 - 0.1;
+    // El agua blanca es siempre un racimo (huecos desde que nace): lisa parecía una bola.
+    float umbral = (1.0 - vVida) * 0.7 + (vTipo < 1.5 ? -0.1 : 0.12);
     a *= smoothstep(umbral, umbral + 0.18, n);
   }
   if (a <= 0.003) discard;

@@ -3263,10 +3263,9 @@ uniform float uSimMezcla;
    uBarcoInv lleva el mundo al marco del casco (z hacia proa, y hacia arriba). La
    forma del casco viene de su tabla (CASCO_GLSL). */
 uniform mat4  uBarcoInv;
-uniform vec4  uCabina;       // caja de la cabina para la sombra: z del centro, semiancho, semilargo, altura del techo
-uniform vec3  uVelaA[3];     // mayor y foque como triángulos, en el marco del casco
-uniform vec3  uVelaB[3];
-uniform float uVelas;        // 1 si el barco lleva velas
+uniform sampler2D uSombraBarcoTex; // profundidad del barco vista desde el sol (empaquetada en RGBA)
+uniform mat4  uSombraBarcoMat;      // mundo → espacio de la cámara de sombra
+uniform float uSombraBarcoTexel;    // 1 / resolución del mapa
 uniform vec4  uBoya;         // xyz = centro de la esfera de la boya, w = radio
 uniform vec4  uObjetos;      // x = visibles, y = agitación barco, z = agitación boya, w = velocidad barco
 uniform vec4  uBigoteB, uBigoteE; // bigotes de babor y estribor: z de la raíz, distancia al eje en la
@@ -3284,41 +3283,23 @@ float distCasco(vec3 lp){
   if (t > 1.0) return length(vec2(lp.x, lp.z - uCasco.x - uCasco.y));
   return abs(lp.x) - w;
 }
-// Cobertura de un triángulo (vela) sobre el rayo o + s·d, s > 0, con borde suave.
-float cubreVela(vec3 o, vec3 d, vec3 a, vec3 b, vec3 c){
-  vec3 e1 = b - a, e2 = c - a, pv = cross(d, e2);
-  float det = dot(e1, pv);
-  if (abs(det) < 1e-6) return 0.0;
-  vec3 tv = o - a;
-  float u = dot(tv, pv) / det;
-  vec3 qv = cross(tv, e1);
-  float v = dot(d, qv) / det, s = dot(e2, qv) / det;
-  if (s <= 0.0) return 0.0;
-  float m = min(min(u, v), 1.0 - u - v);
-  return smoothstep(-0.02, 0.03, m);
-}
+// Profundidad empaquetada por MeshDepthMaterial (RGBADepthPacking; unpackRGBAToDepth de three).
+float desempacaProf(vec4 v){ return dot(v, (255.0 / 256.0) / vec4(16777216.0, 65536.0, 256.0, 1.0)); }
 // 1 donde el rayo hacia el sol no cruza el objeto, 0 en su sombra.
 float sombraObjetos(vec3 p, vec3 L){
   if (uObjetos.x < 0.5 || L.y <= 0.02) return 1.0;
   float luz = 1.0;
-  vec3 lp = (uBarcoInv * vec4(p, 1.0)).xyz;
-  if (dot(lp.xz, lp.xz) < 3600.0){
-    vec3 ld = mat3(uBarcoInv) * L;
-    // Casco: silueta a media altura de su obra muerta. Cabina: caja más alta.
-    float tt = (0.5 * uCasco.w - lp.y) / max(ld.y, 1e-3);
-    vec3 q = lp + ld * tt;
-    float t = tCasco(q.z);
-    if (tt > 0.0 && t > 0.0 && t < 1.0)
-      luz = min(luz, smoothstep(-0.12, 0.12, abs(q.x) - mangaCasco(t)));
-    tt = (uCabina.w - lp.y) / max(ld.y, 1e-3);
-    q = lp + ld * tt;
-    vec2 cab = abs(q.xz - vec2(0.0, uCabina.x)) - uCabina.yz;
-    if (tt > 0.0) luz = min(luz, smoothstep(-0.1, 0.1, max(cab.x, cab.y)));
-    // Velas: tela fina, dejan pasar algo de luz.
-    if (uVelas > 0.5){
-      luz = min(luz, 1.0 - 0.6 * cubreVela(lp, ld, uVelaA[0], uVelaA[1], uVelaA[2]));
-      luz = min(luz, 1.0 - 0.6 * cubreVela(lp, ld, uVelaB[0], uVelaB[1], uVelaB[2]));
+  // Barco: mapa de sombra de su silueta real (ver sombraBarco en JS). PCF 3×3 con paso de
+  // 2 téxeles (~4 cm en el yate): borde suave sin perder los montantes ni el mástil.
+  vec4 lc = uSombraBarcoMat * vec4(p, 1.0);
+  vec3 ls = lc.xyz / lc.w * 0.5 + 0.5;
+  if (all(greaterThan(ls, vec3(0.0))) && all(lessThan(ls, vec3(1.0)))){
+    float suma = 0.0;
+    for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++){
+      float d = desempacaProf(texture2D(uSombraBarcoTex, ls.xy + vec2(float(i), float(j)) * 2.0 * uSombraBarcoTexel));
+      suma += step(ls.z - 0.0008, d);
     }
+    luz = min(luz, suma / 9.0);
   }
   vec3 v = uBoya.xyz - p;
   float tca = dot(v, L);
@@ -4829,10 +4810,7 @@ const waterUniforms = {
   uEstelaA:{value:new THREE.Vector4(0, -30, 0, 1)},
   uEstelaB:{value:new THREE.Vector4(P.velBarco, P.intensidadEstela, 55, 1.1)},
   ...cascoU,
-  uCabina:{value:new THREE.Vector4(-0.3, 0.62, 0.85, 1.1)},
-  uVelaA:{value:[new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]},
-  uVelaB:{value:[new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]},
-  uVelas:{value:0},
+  uSombraBarcoTex:{value:null}, uSombraBarcoMat:{value:new THREE.Matrix4()}, uSombraBarcoTexel:{value:1 / 1024},
   uMom0:{value:null}, uMom1:{value:null}, uMom2:{value:null},
   uSizes:{value:new THREE.Vector4(1200, 180, 30, 3)},
   uMalla:{value:new THREE.Vector3(256, 0.006, 8)},
@@ -5318,7 +5296,6 @@ function preparaTipo(tipo){
   if (tipo.crea === creaYate) mideYate(tipo);
   if (!tipo.velas){ tipo.tramos = tramosProa(tipo.forma); return; }
   const sb = tipo.modelo.getObjectByName('Sailboat'), p = sb.profile;
-  tipo.sb = sb;
   tipo.forma = {
     z0: p.x(0), z1: p.x(1),
     semimanga: (t, y) => p.halfWidthAt(t, y), fondo: t => p.bottomY(t), regala: t => p.deckEdgeY(t)
@@ -5341,11 +5318,8 @@ function preparaTipo(tipo){
   // Puntos del aparejo, en el marco del velero.
   const r = sb.rig, carro = sb.getObjectByName('boat_traveler_car');
   tipo.aparejo = {
-    mastX: r.mastX, boomY: r.boomY, headY: r.mastHeadY - 0.85, boomEndX: r.boomEndX,
-    bailX: carro.position.x, carroY: carro.position.y + 0.03, carroSemi: 0.35 * p.sz,
-    tack: sb.tack.clone(),
-    head: r.forestayHead.clone().lerp(sb.tack, 0.4 / r.forestayHead.distanceTo(sb.tack)),
-    clew: r.jibClew.clone()
+    mastX: r.mastX, boomY: r.boomY,
+    bailX: carro.position.x, carroY: carro.position.y + 0.03, carroSemi: 0.35 * p.sz
   };
   // Con todo medido, se funde lo estático (ver aligeraVelero).
   aligeraVelero(sb, ['velero_pivote_mayor', 'velero_espejo_foque', 'velero_escota'].map(n => sb.getObjectByName(n)));
@@ -5599,6 +5573,44 @@ function emiteChorro(tipo, dt){
     lanzadas += n;
   });
   rp.chorroLanzadas = (rp.chorroLanzadas || 0) + lanzadas;
+}
+
+/* Sombra del barco sobre el agua: mapa de sombra de su silueta real. Antes era un corte
+   del casco a media altura más una caja por cabina (y triángulos por velas): en el yate
+   salía un rectángulo de esquinas vivas que no tenía su forma (techo que vuela sobre la
+   bañera, montantes, radar) y caía suelto. Cada fotograma se dibuja el barco desde el sol
+   con una cámara ortográfica ajustada a su esfera envolvente, con profundidad empaquetada
+   en RGBA (1024²: ~2 cm por téxel en el yate), y el agua la consulta con PCF. El barco
+   pasa un momento a una escena propia (para usar un único material de profundidad a dos
+   caras) y vuelve. La boya sigue con su sombra de esfera. */
+const sombraBarco = {
+  rt: new THREE.WebGLRenderTarget(1024, 1024, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+                                                 depthBuffer: true, stencilBuffer: false }),
+  cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 200),
+  escena: new THREE.Scene(), radio: 10
+};
+sombraBarco.escena.overrideMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
+const _cS = new THREE.Vector3(), _blanco = new THREE.Color(1, 1, 1);
+function actualizaSombraBarco(){
+  const sb = sombraBarco, cam = sb.cam, r = sb.radio;
+  _cS.copy(barco.position); _cS.y += 0.3 * r;
+  cam.up.set(0, 1, 0);
+  if (Math.abs(sunDir.y) > 0.99) cam.up.set(1, 0, 0);
+  cam.position.copy(_cS).addScaledVector(sunDir, 100);
+  cam.lookAt(_cS);
+  cam.left = cam.bottom = -r; cam.right = cam.top = r;
+  cam.near = 100 - 2 * r; cam.far = 100 + 2 * r;
+  cam.updateProjectionMatrix(); cam.updateMatrixWorld();
+  const prevClear = renderer.getClearColor(_clear).getHex(), prevAlpha = renderer.getClearAlpha();
+  sb.escena.add(barco);
+  renderer.setRenderTarget(sb.rt);
+  renderer.setClearColor(_blanco, 1); renderer.clear();
+  renderer.render(sb.escena, cam);
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(prevClear, prevAlpha);
+  scene.add(barco);
+  waterUniforms.uSombraBarcoTex.value = sb.rt.texture;
+  waterUniforms.uSombraBarcoMat.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
 }
 
 const barco = new THREE.Group();
@@ -6119,20 +6131,6 @@ function trimaVelero(modelo, tipo, e, tiempo){
   escota.quaternion.setFromUnitVectors(_eje, dir.normalize());
 }
 
-// Velas como triángulos en el marco del casco, para la sombra sobre el agua.
-const _q = new THREE.Vector3();
-function velasParaSombra(tipo, e){
-  const a = tipo.aparejo, sb = tipo.sb, m = sb.matrix, wu = waterUniforms;
-  const mayor = [[a.mastX - 0.1, a.boomY + 0.05], [a.mastX - 0.1, a.headY], [a.boomEndX + 0.1, a.boomY + 0.16]];
-  mayor.forEach(([x, y], i) => {
-    _q.set(x - a.mastX, y, 0).applyAxisAngle(_eje, e.botavara); _q.x += a.mastX;
-    wu.uVelaA.value[i].copy(_q).applyMatrix4(m);
-  });
-  const lado = e.botavara >= 0 ? 1 : -1;
-  wu.uVelaB.value[0].copy(a.tack).applyMatrix4(m);
-  wu.uVelaB.value[1].copy(a.head).applyMatrix4(m);
-  wu.uVelaB.value[2].set(a.clew.x, a.clew.y, a.clew.z * lado).applyMatrix4(m);
-}
 
 /* Derrota del velero. En un círculo fijo pasaba proa al viento en cada vuelta y se
    quedaba medio minuto a 0.8 m/s con las velas flameando. Ahora sigue un punto que
@@ -6277,7 +6275,6 @@ function actualizaBarco(dt){
     trimaVelero(barco, tipo, e, t);
     if (barcoEsp) trimaVelero(barcoEsp, tipo, e, t);
     barco.updateMatrixWorld(true);
-    velasParaSombra(tipo, e);
   }
 }
 
@@ -6292,8 +6289,9 @@ function ponBarco(nombre){
   barco.rotation.set(0, barco.rotation.y, 0);
   horneaCasco(tipo.forma);
   simComun.uHelice.value = tipo.helice;
-  waterUniforms.uCabina.value.set(...tipo.cabina);
-  waterUniforms.uVelas.value = tipo.velas ? 1 : 0;
+  // Radio de la esfera que envuelve al barco (con el mástil): lo que abarca su mapa de sombra.
+  tipo.modelo.updateMatrixWorld(true);
+  sombraBarco.radio = new THREE.Box3().setFromObject(tipo.modelo).getBoundingSphere(new THREE.Sphere()).radius;
   if (barcoEsp) reflScene.remove(barcoEsp);
   barcoEsp = clonaPlano(barco);
   barcoEsp.matrixAutoUpdate = false;
@@ -7703,6 +7701,7 @@ function frame(){
   solFlot.target.updateMatrixWorld();
   barco.updateMatrixWorld();
   waterUniforms.uBarcoInv.value.copy(barco.matrixWorld).invert();
+  if (P.flotadores && sunDir.y > 0.02) actualizaSombraBarco();
   waterUniforms.uBoya.value.set(boya.position.x, boya.position.y + 0.25, boya.position.z, 0.6);
   waterUniforms.uObjetos.value.set(P.flotadores ? 1 : 0, barco.userData.agit || 0,
                                    boya.userData.agit || 0, estadoBarco.vel);

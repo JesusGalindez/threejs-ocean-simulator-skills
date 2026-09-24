@@ -891,4 +891,6 @@ export function crearYateD50({ colorCasco = '#f1f0ec' } = {}) {
 
 // Plano de formas, para quien necesite la forma del casco sin la malla (el mar la hornea
 // para sus shaders). Mismo marco que el modelo: x hacia proa, y = 0 en la flotación.
-export const formasD50 = { xEspejo: X_ESPEJO, xRoda: X_RODA, xBase, quillaY, regalaY, costadoZ };
+// helices: centro de la hélice de cada cola (buje a x − 0.33 de la pierna, y = −0.8).
+export const formasD50 = { xEspejo: X_ESPEJO, xRoda: X_RODA, xBase, quillaY, regalaY, costadoZ,
+  helices: MOTORES_Z.map(z => [-4.98, -0.8, z]) };

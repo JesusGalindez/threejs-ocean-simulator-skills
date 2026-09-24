@@ -988,7 +988,9 @@ function crearYateD50({ colorCasco = '#f1f0ec' } = {}) {
 
 // Plano de formas, para quien necesite la forma del casco sin la malla (el mar la hornea
 // para sus shaders). Mismo marco que el modelo: x hacia proa, y = 0 en la flotación.
-const formasD50 = { xEspejo: X_ESPEJO, xRoda: X_RODA, xBase, quillaY, regalaY, costadoZ };
+// helices: centro de la hélice de cada cola (buje a x − 0.33 de la pierna, y = −0.8).
+const formasD50 = { xEspejo: X_ESPEJO, xRoda: X_RODA, xBase, quillaY, regalaY, costadoZ,
+  helices: MOTORES_Z.map(z => [-4.98, -0.8, z]) };
 return { crearYateD50, formasD50 };
 })(THREE, yateRoundedBoxGeometry);
 /* YATE:FIN */
@@ -5243,6 +5245,8 @@ const TIPOS_BARCO = {
     reguero: 1.1, factorEstela: 1, radioRefl: 4, vMax: 15,
     // Presión dinámica en la entrada del casco (K de Cp·U²/2g, el de Tidewater).
     presionDinamica: 0.35,
+    // Hélice (marco del casco) y empuje máximo (N): ~150 CV en 1.5 t.
+    helices: [[0, -0.45, LANCHA.z0 + 0.3]], empujeMax: 5000,
     cabina: [-0.3, 0.62, 0.85, 1.1],
     // Una lancha que planea se levanta sobre el agua: la sustentación dinámica le quita
     // calado a medida que sube el Froude. Con el calado estático de 0.45 m a 7 m/s la
@@ -5269,6 +5273,8 @@ const TIPOS_BARCO = {
     velas: false, helice: 1, factorEstela: 1, radioRefl: 12,
     // 4 fuerabordas: ~40 kn de punta.
     vMax: 20, presionDinamica: 0.35,
+    // 4 × ~400 CV. Las hélices las pone mideYate (del plano de formas de d50.js).
+    empujeMax: 30000,
     // Mismo modelo que la lancha (la sustentación le quita calado al subir el Froude),
     // con la huella de 13 × 4 m. Medido: ola a 20 m de 0.36 m a 10 kn, 0.41 a 19 y 0.18
     // planeando a 29; con 0.3 m de calado en reposo salía la de la lancha de 5.5 m.
@@ -5333,6 +5339,8 @@ function mideYate(tipo){
   tipo.dFlot = 0.35 * tipo.eslora; tipo.dLat = 0.8 * semiF;
   tipo.muestreo = [zProa + 0.8, -zPopa + 0.5, semiF + 0.4];
   tipo.reguero = 0.8 * f.semimanga(0.02, 0);
+  // Hélices de las colas: marco del yate (x proa, z estribor) → marco del casco (z proa, x babor).
+  tipo.helices = YATE.formasD50.helices.map(([x, y, z]) => [-z, y, x]);
   const cab = tipo.modelo.userData.techo;
   tipo.cabina = [(cab.min.z + cab.max.z) / 2, (cab.max.x - cab.min.x) / 2, (cab.max.z - cab.min.z) / 2, cab.max.y];
 }
@@ -5523,6 +5531,49 @@ function emiteRocioProa(tipo, dt){
   }
   rp.lanzadas = (rp.lanzadas || 0) + lanzadas;
   if (lanzadas) gotasGeo.attributes.aTam.needsUpdate = true;
+}
+
+/* Chorro de las hélices (F5, como BoatSpray de Tidewater): cuando la hélice va cerca de
+   la superficie, el agua batida levanta gotas detrás del espejo. Actividad
+   √(empuje/1000)·e^(−profundidad/0.45), con la hélice a menos de 0.2 m fuera del agua.
+   Sin motor simulado, el empuje sale de la resistencia (∝ V², el máximo a vMax) más lo
+   que cuesta acelerar. Las gotas salen del espejo, a la banda de cada hélice, hacia
+   popa respecto al barco y algo hacia arriba. */
+const _hC = new THREE.Vector3(), _eC = new THREE.Vector3();
+function emiteChorro(tipo, dt){
+  const e = estadoBarco, rp = rocioProa;
+  const acel = rp.velPrev === undefined ? 0 : (e.vel - rp.velPrev) / dt;
+  rp.velPrev = e.vel;
+  rp.acel = (rp.acel || 0) + (acel - (rp.acel || 0)) * Math.min(1, dt * 3);
+  const carga = Math.min(1.2, Math.pow(e.vel / tipo.vMax, 2) + 0.25 * Math.max(0, rp.acel));
+  const empuje = tipo.empujeMax * carga / tipo.helices.length;
+  const corr = (P.interaccion && barco.userData.corrCpu) || 0;
+  // Una sola altura de ola, en el centro del espejo: las colas del yate están a menos de
+  // 2.4 m entre sí y cada lectura en la CPU cuesta ~0.11 ms.
+  _hC.set(0, 0, tipo.forma.z0 + 0.3).applyMatrix4(barco.matrixWorld);
+  const agua = muestreaAltura(_hC.x, _hC.z, true) + corr;
+  let lanzadas = 0;
+  tipo.helices.forEach(([hx, hy], k) => {
+    _hC.set(hx, hy, tipo.forma.z0 + 0.3).applyMatrix4(barco.matrixWorld);
+    const prof = agua - _hC.y;
+    if (prof < -0.2) return;
+    const act = Math.sqrt(empuje / 1000) * Math.exp(-Math.max(prof, 0) / 0.45);
+    if (act < 0.05) return;
+    const cargas = rp.chorro || (rp.chorro = []);
+    cargas[k] = (cargas[k] || 0) + act * 45 * dt;
+    const n = Math.floor(cargas[k]);
+    cargas[k] -= n;
+    _eC.set(hx, 0, tipo.forma.z0 + 0.1).applyMatrix4(barco.matrixWorld);
+    const vx = e.dx * e.vel * 0.6 - e.dx * (0.8 + act * 0.6), vz = e.dz * e.vel * 0.6 - e.dz * (0.8 + act * 0.6);
+    for (let i = 0; i < n; i++){
+      const a = () => (Math.random() * 2 - 1);
+      lanzaGota(_eC.x + a() * 0.35, agua + 0.05, _eC.z + a() * 0.35,
+                vx + a() * 0.8, 0.5 + act * 0.5 + a() * 0.8, vz + a() * 0.8,
+                0.01 + 0.02 * Math.random(), agua - 0.05, GRUMO);
+    }
+    lanzadas += n;
+  });
+  rp.chorroLanzadas = (rp.chorroLanzadas || 0) + lanzadas;
 }
 
 const barco = new THREE.Group();
@@ -6618,6 +6669,7 @@ function actualizaGotas(dt){
   const vb = estadoBarco.vel;
   // Lancha y yate lanzan desde sus tramos de contacto (emiteRocioProa); esto queda para
   // el velero.
+  if (P.flotadores && tipoBarco.helices) emiteChorro(tipoBarco, dt);
   if (P.flotadores && tipoBarco.tramos) emiteRocioProa(tipoBarco, dt);
   else if (P.flotadores && vb > 2.5){
     const agit = barco.userData.agit || 0, pr = tipoBarco.proa;

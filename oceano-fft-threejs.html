@@ -5227,9 +5227,6 @@ const TIPOS_BARCO = {
     // con la huella de 13 × 4 m. Medido: ola a 20 m de 0.36 m a 10 kn, 0.41 a 19 y 0.18
     // planeando a 29; con 0.3 m de calado en reposo salía la de la lancha de 5.5 m.
     calado: Fr => 0.6 / (1 + Math.pow(Fr / 1.0, 2)),
-    // Sin golpe del casco (ver pasoSimLocal): con esta huella el calado extra al hundirse
-    // realimentaba la arfada; parado en calma subía y bajaba 0.2 m de desviación, 0.12 sin él.
-    golpe: 0,
     // Asiento de planeo: la proa sube hasta ~5° en la joroba (Fr ≈ 0.55, el casco
     // trepa su propia ola) y se queda en ~2.5° planeando; el casco sale ~0.3 m del agua.
     // Trimado negativo = proa arriba (rotation.x del marco del casco).
@@ -5553,8 +5550,16 @@ function pasoSimLocal(dt){
   const wu = waterUniforms;
   if (!P.interaccion){ wu.uSimZona.value.w = 0; return; }
   // Zona centrada en el punto al que mira la cámara, a saltos de SIM_SALTO téxeles.
-  const ni = Math.round((controls.target.x / SIM_DX - SIM_N / 2) / SIM_SALTO) * SIM_SALTO;
-  const nj = Math.round((controls.target.z / SIM_DX - SIM_N / 2) / SIM_SALTO) * SIM_SALTO;
+  // Pilotando (la cámara sigue al barco) se corre hacia popa con la velocidad: el barco
+  // queda a 26 m del borde de proa y la estela tiene 102 m detrás en vez de 64. Delante
+  // del barco no hay ondas que ver (van dentro de la cuña de Kelvin, detrás).
+  let cx = controls.target.x, cz = controls.target.z;
+  if (P.pilotar && !tipoBarco.velas){
+    const corre = 0.3 * SIM_L * _sstep(2, 8, estadoBarco.vel);
+    cx = estadoBarco.x - estadoBarco.dx * corre; cz = estadoBarco.z - estadoBarco.dz * corre;
+  }
+  const ni = Math.round((cx / SIM_DX - SIM_N / 2) / SIM_SALTO) * SIM_SALTO;
+  const nj = Math.round((cz / SIM_DX - SIM_N / 2) / SIM_SALTO) * SIM_SALTO;
   if (!simLocal.iniciada){
     limpiaSimLocal();
     simLocal.oi = ni; simLocal.oj = nj; simLocal.acc = 0;
@@ -5569,11 +5574,12 @@ function pasoSimLocal(dt){
   simComun.uObjActivo.value = P.flotadores ? 1 : 0;
   // Calado de presión según el tipo y su Froude (Fr = V/√(g·Lf)); ver TIPOS_BARCO.
   const Fr = estadoBarco.vel / Math.sqrt(9.81 * tipoBarco.eslora);
-  // Golpe del casco: cuando el agua sube más deprisa que el barco (o el barco cae sobre
-  // ella) el casco va más hundido que en equilibrio, y ese cambio de calado genera onda.
-  const hundBarco = barco.userData.hPrev !== undefined
-    ? Math.max(-0.15, Math.min(0.35, barco.userData.hPrev - (barco.position.y - (barco.userData.alza || 0)))) : 0;
-  simComun.uCaladoBarco.value = Math.max(tipoBarco.calado(Fr) + hundBarco * (tipoBarco.golpe ?? 0.8), 0.02);
+  // El calado depende solo de la velocidad, nunca de la postura del barco: el barco lee
+  // su propia ola con 2-4 fotogramas de retraso y un calado que crecía al hundirse (el
+  // «golpe del casco» de antes) cerraba un bucle con retraso que realimentaba la arfada
+  // (medido en el yate: 0.2 m de desviación en calma, 0.12 sin él). Lo mismo concluye
+  // Tidewater (WakeSim._scheduleTrim).
+  simComun.uCaladoBarco.value = Math.max(tipoBarco.calado(Fr), 0.02);
   simEspuma.uniforms.uVelBarco.value = estadoBarco.vel;
   const rv = P.direccionViento * PI / 180, der = P.derivaEspuma * SIM_DT;
   simEspuma.uniforms.uDeriva.value.set(Math.cos(rv) * der, Math.sin(rv) * der);
@@ -5865,8 +5871,10 @@ function pilota(tipo, dt){
   const pide = (k.has('babor') ? 1 : 0) - (k.has('estribor') ? 1 : 0);
   const paso = (pide ? 1.5 : 3) * dt;
   piloto.timon += Math.max(-paso, Math.min(paso, pide - piloto.timon));
-  // Acelera en ~3 s y frena en ~5: sin marcha atrás, lo para el arrastre.
-  e.vel += (piloto.vObj - e.vel) * (1 - Math.exp(-dt / (piloto.vObj > e.vel ? 3 : 5)));
+  // Acelera en ~3 s y frena en ~5: sin marcha atrás, lo para el arrastre. En el giro el
+  // casco va derrapando y el timón frena: con todo el timón se pierde ~25 % de velocidad.
+  const vPide = piloto.vObj * (1 - 0.25 * Math.abs(piloto.timon) * Math.tanh(e.vel / 6));
+  e.vel += (vPide - e.vel) * (1 - Math.exp(-dt / (vPide > e.vel ? 3 : 5)));
   // Radio de giro de ~60 m con todo el timón a toda máquina; parado no gobierna. Bajar
   // el ángulo del rumbo lleva la proa hacia babor (+x del casco, (dz, −dx) en el mundo).
   const h = Math.atan2(e.dz, e.dx) - piloto.timon * 0.33 * Math.tanh(e.vel / 4) * dt;
@@ -5876,6 +5884,11 @@ function pilota(tipo, dt){
   // máquina). rotation.z < 0 hunde babor.
   const escora = -piloto.timon * 0.12 * _sstep(3, 12, e.vel);
   barco.userData.escora += (escora - barco.userData.escora) * Math.min(1, dt * 2);
+  // Derrape: la proa apunta hacia dentro de la curva respecto a la derrota (~5° con todo
+  // el timón a toda máquina); la estela sigue la derrota. Positivo = proa a babor.
+  const deriva = piloto.timon * 0.09 * Math.tanh(e.vel / 6);
+  piloto.deriva = (piloto.deriva || 0) + (deriva - (piloto.deriva || 0)) * Math.min(1, dt * 1.5);
+  return piloto.deriva;
 }
 // Al empezar a pilotar la cámara se pone detrás del barco; al dejarlo, el barco sigue
 // en círculo desde donde está: el círculo nuevo pasa por él con su rumbo.
@@ -5902,7 +5915,7 @@ function actualizaBarco(dt){
     giro = navegaVelero(tipo, dt);
     e.x += e.dx * e.vel * dt; e.z += e.dz * e.vel * dt;
   } else if (P.pilotar){
-    pilota(tipo, dt);
+    giro = pilota(tipo, dt);
   } else {
     e.vel = P.velBarco; barco.userData.escora = 0;
     e.ang += (e.vel / RADIO_BARCO) * dt;
@@ -6085,7 +6098,11 @@ const muestreo = {
                     uWeights: waterUniforms.uWeights,
                     uPuntos: { value: Array.from({ length: 16 }, () => new THREE.Vector2()) } } }),
   pbo: null, fence: null, datos: new Float32Array(64),
-  hCpu: [0, 0]   // altura de la CPU en los centros de barco y boya al pedir la lectura
+  hCpu: [0, 0],  // altura de la CPU en los centros de barco y boya al pedir la lectura
+  // Retraso de la lectura (s): de pedirla a recibirla, y cada cuánto llega una nueva. El
+  // barco usa cada lectura hasta la siguiente, así que su edad media es la suma del
+  // retraso y medio intervalo.
+  tPide: 0, tLlega: 0, retraso: 0.07, intervalo: 0.07
 };
 let cuentaMuestreo = 0;
 function muestreaOlasLocales(){
@@ -6095,6 +6112,10 @@ function muestreaOlasLocales(){
     const st = glc.clientWaitSync(muestreo.fence, 0, 0);
     if (st === glc.TIMEOUT_EXPIRED) return;
     glc.deleteSync(muestreo.fence); muestreo.fence = null;
+    const ahora = performance.now() / 1000;
+    muestreo.retraso += (Math.min(ahora - muestreo.tPide, 0.3) - muestreo.retraso) * 0.2;
+    if (muestreo.tLlega) muestreo.intervalo += (Math.min(ahora - muestreo.tLlega, 0.3) - muestreo.intervalo) * 0.2;
+    muestreo.tLlega = ahora;
     glc.bindBuffer(glc.PIXEL_PACK_BUFFER, muestreo.pbo);
     glc.getBufferSubData(glc.PIXEL_PACK_BUFFER, 0, muestreo.datos);
     glc.bindBuffer(glc.PIXEL_PACK_BUFFER, null);
@@ -6122,8 +6143,11 @@ function muestreaOlasLocales(){
   if (!P.interaccion || waterUniforms.uSimZona.value.w < 0.5 || !waterUniforms.uSimQ.value) return;
   // 2. Puntos de este fotograma. Barco: proa y popa fuera del casco y los dos costados
   //    (distancias del tipo de barco).
-  const pt = muestreo.mat.uniforms.uPuntos.value, bx = estadoBarco.x, bz = estadoBarco.z;
+  // Barco: se pide la altura donde estará cuando se use la lectura (velocidad × edad
+  // media). Sin adelanto, a 15 m/s el cabeceo iba ~1.5 m por detrás de la ola.
+  const adelanto = estadoBarco.vel * (muestreo.retraso + 0.5 * muestreo.intervalo);
   const hx = estadoBarco.dx, hz = estadoBarco.dz;
+  const pt = muestreo.mat.uniforms.uPuntos.value, bx = estadoBarco.x + hx * adelanto, bz = estadoBarco.z + hz * adelanto;
   pt[0].set(bx, bz);
   const [mProa, mPopa, mLado] = tipoBarco.muestreo;
   pt[1].set(bx + hx * mProa, bz + hz * mProa); pt[2].set(bx - hx * mPopa, bz - hz * mPopa);
@@ -6149,6 +6173,7 @@ function muestreaOlasLocales(){
   glc.bindBuffer(glc.PIXEL_PACK_BUFFER, null);
   renderer.setRenderTarget(null);
   muestreo.fence = glc.fenceSync(glc.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  muestreo.tPide = performance.now() / 1000;
 }
 
 /* ------------------------- Salpicaduras y rociones -------------------------

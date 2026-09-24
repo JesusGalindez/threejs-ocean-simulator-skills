@@ -2477,17 +2477,37 @@ uniform vec4  uBoyaA;         // centro (y relativa a la superficie) y radio
 uniform float uObjActivo;
 uniform float uCaladoBarco;   // calado efectivo (m): baja al planear
 uniform float uHelice;        // 1 = el barco va a motor (chorro de hélice), 0 = a vela
+uniform vec4  uPresion;       // x = presión dinámica K·U²/2g (m), y = largo del hueco de popa (m),
+                              // z = fuerza del hueco, w = calado en reposo (m)
+uniform vec2  uAsiento;       // alzado (m) y pendiente del fondo por el trimado (proa arriba > 0)
 
 // Calado del casco como huella de presión: parábola en la manga, afinada en los
 // extremos. Suave a propósito: una huella con escalón mete ruido hasta Nyquist.
+// Con velocidad, dos términos más (como WakeSim de Tidewater, modelo de Havelock):
+//  · presión dinámica donde el fondo entra en el agua: K·U²/2g por la pendiente con que
+//    sube el fondo mojado hacia proa (la del casco más la del trimado). Es la ola de proa
+//    y, planeando, la sustentación que sustituye al calado hidrostático que se pierde.
+//  · hueco tras el espejo de popa al planear: el agua se despega del espejo y deja una
+//    depresión que se rellena detrás (la cola de gallo y las olas de aleta).
 float caladoCasco(vec2 xz, mat4 inv){
   vec3 lp = (inv * vec4(xz.x, 0.0, xz.y, 1.0)).xyz;
   float t = tCasco(lp.z);
-  if (t < -0.1 || t > 1.1) return 0.0;
+  float popa = uCasco.x - lp.z;                    // > 0 detrás del espejo
+  if (t > 1.1 || popa > 0.1 * uCasco.y + 4.0 * uPresion.y) return 0.0;
   float w = mangaCasco(clamp(t, 0.0, 1.0)) + 0.15;
   float lat = max(1.0 - (lp.x / w) * (lp.x / w), 0.0);
   float lon = smoothstep(-0.08, 0.10, t) * (1.0 - smoothstep(0.78, 1.04, t));
-  return uCaladoBarco * lat * lon;
+  float d = uCaladoBarco * lat * lon;
+  if (uPresion.x > 0.0){
+    // Inmersión del fondo con el asiento de planeo: y = fondo + alzado + z·pendiente.
+    float e = 0.7 / uCasco.y;                      // ±0.7 m en t
+    float inm = -(formaCasco(t, 0.0).g + uAsiento.x + (lp.z - uCasco.x) * uAsiento.y);
+    float entra = max((formaCasco(t + e, 0.0).g - formaCasco(t - e, 0.0).g) / 1.4 + uAsiento.y, 0.0);
+    float moja = smoothstep(0.0, 0.08, inm) * smoothstep(-0.08, 0.10, t) * (1.0 - smoothstep(1.0, 1.08, t));
+    d += uPresion.x * entra * lat * moja;
+  }
+  float hueco = uPresion.w * uPresion.z * lat * exp(-max(popa, 0.0) / uPresion.y) * smoothstep(-0.3, 0.3, popa);
+  return max(d, hueco);
 }
 // Profundidad que ocupa la boya (esfera) bajo la superficie media.
 float caladoBoya(vec2 xz, vec4 b){
@@ -5197,6 +5217,8 @@ const TIPOS_BARCO = {
     dFlot: 2.2, dLat: 2.2, muestreo: [4.5, 3.8, 1.8],
     proa: { z: 2.2, largo: 0.8, semi: 0.55 },
     reguero: 1.1, factorEstela: 1, radioRefl: 4, vMax: 15,
+    // Presión dinámica en la entrada del casco (K de Cp·U²/2g, el de Tidewater).
+    presionDinamica: 0.35,
     cabina: [-0.3, 0.62, 0.85, 1.1],
     // Una lancha que planea se levanta sobre el agua: la sustentación dinámica le quita
     // calado a medida que sube el Froude. Con el calado estático de 0.45 m a 7 m/s la
@@ -5222,7 +5244,7 @@ const TIPOS_BARCO = {
     },
     velas: false, helice: 1, factorEstela: 1, radioRefl: 12,
     // 4 fuerabordas: ~40 kn de punta.
-    vMax: 20,
+    vMax: 20, presionDinamica: 0.35,
     // Mismo modelo que la lancha (la sustentación le quita calado al subir el Froude),
     // con la huella de 13 × 4 m. Medido: ola a 20 m de 0.36 m a 10 kn, 0.41 a 19 y 0.18
     // planeando a 29; con 0.3 m de calado en reposo salía la de la lancha de 5.5 m.
@@ -5383,7 +5405,8 @@ const simComun = {
   uSimN: { value: SIM_N }, uSimL: { value: SIM_L }, uSimOrigen: { value: new THREE.Vector2() },
   uBarcoInv: { value: new THREE.Matrix4() }, uBoyaA: { value: new THREE.Vector4() },
   uObjActivo: { value: 1 }, uDt: { value: SIM_DT }, uCaladoBarco: { value: 0.45 },
-  uHelice: { value: 1 }, ...cascoU
+  uHelice: { value: 1 }, uPresion: { value: new THREE.Vector4(0, 1, 0, 0) },
+  uAsiento: { value: new THREE.Vector2() }, ...cascoU
 };
 const simPrep = new THREE.ShaderMaterial({ vertexShader: QUAD_VERT, fragmentShader: SIM_PREP_FRAG,
   uniforms: { ...simComun, uQ: { value: null }, uDesplaza: { value: new THREE.Vector2() } } });
@@ -5580,6 +5603,14 @@ function pasoSimLocal(dt){
   // (medido en el yate: 0.2 m de desviación en calma, 0.12 sin él). Lo mismo concluye
   // Tidewater (WakeSim._scheduleTrim).
   simComun.uCaladoBarco.value = Math.max(tipoBarco.calado(Fr), 0.02);
+  // Presión dinámica y hueco de popa (ver caladoCasco), con K = tipo.presionDinamica. El
+  // asiento es el que el tipo programa para esa velocidad, no la postura del barco (que
+  // cerraría el bucle con retraso de arriba).
+  const U = estadoBarco.vel, K = tipoBarco.presionDinamica || 0;
+  const [trimado, alza] = tipoBarco.asiento ? tipoBarco.asiento(Fr) : [0, 0];
+  simComun.uPresion.value.set(K * U * U / (2 * 9.81), 0.35 + 0.015 * U * U,
+                              K > 0 ? 0.3 * _sstep(0.4, 1.2, Fr) : 0, tipoBarco.calado(0));
+  simComun.uAsiento.value.set(alza, Math.tan(-trimado));
   simEspuma.uniforms.uVelBarco.value = estadoBarco.vel;
   const rv = P.direccionViento * PI / 180, der = P.derivaEspuma * SIM_DT;
   simEspuma.uniforms.uDeriva.value.set(Math.cos(rv) * der, Math.sin(rv) * der);

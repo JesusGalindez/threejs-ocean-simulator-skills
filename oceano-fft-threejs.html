@@ -2756,6 +2756,13 @@ float lee(vec2 src){
   return texture2D(uEsp, (src + 0.5) / uSimN).r;
 }
 vec2 velOla(vec2 ij){ return texture2D(uVelOla, (ij + 0.5) / uSimN).rg / (uSimN * uSimN); }
+// Ruido de valor fijo en el mundo, para las vetas y manchas de la espuma (como WakeSim
+// de Tidewater): el dibujo se queda en el agua mientras la espuma se deposita y se aclara.
+float hashE(vec2 p){ p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+float ruidoE(vec2 q){
+  vec2 i = floor(q), f = fract(q), u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hashE(i), hashE(i + vec2(1.0, 0.0)), u.x), mix(hashE(i + vec2(0.0, 1.0)), hashE(i + vec2(1.0, 1.0)), u.x), u.y);
+}
 void main(){
   vec2 ij = floor(gl_FragCoord.xy);
   float dx = uSimL / uSimN;
@@ -2774,14 +2781,32 @@ void main(){
   float div = (velOla(ij + vec2(1.0, 0.0)).x - velOla(ij - vec2(1.0, 0.0)).x
              + velOla(ij + vec2(0.0, 1.0)).y - velOla(ij - vec2(0.0, 1.0)).y) / (2.0 * dx);
   f *= exp(-clamp(div, -2.0, 2.0) * uDt);
-  f *= exp(-uDt / uTau);
   vec2 xz = xzTexel(ij);
+  // Disipación: la espuma gruesa se aclara deprisa (las burbujas grandes suben y
+  // revientan) y el encaje fino dura; y no igual en todas partes: unas manchas fijas en
+  // el agua se limpian antes y otras aguantan, así el rastro se rompe en jirones en vez
+  // de apagarse entero a la vez. El factor de las manchas vale 1 de media: la vida
+  // media sigue siendo uTau.
+  float rompe = ruidoE(xz * 0.17 + vec2(13.1, 7.3)) * 0.65 + ruidoE(xz * 0.55 + vec2(3.7, 1.9)) * 0.35;
+  float limpia = (smoothstep(0.3, 0.72, rompe) * 2.6 + 0.2) / 1.4;
+  f *= exp(-uDt * (f * f * 0.3 + limpia / uTau));
   if (uObjActivo > 0.5){
     // El casco y la boya al moverse: el agua que desalojan o vuelven a ocupar.
     float dAhora = caladoCasco(xz, uBarcoInv) + caladoBoya(xz, uBoyaA);
     float dAntes = caladoCasco(xz, uBarcoInvPrev) + caladoBoya(xz, uBoyaB);
+    // Vetas a lo largo de la derrota (ruido estirado en el rumbo, fijo en el agua): el
+    // rastro del casco y de la hélice se deposita en jirones alargados, no como una
+    // cinta uniforme. Pegado al espejo el batido es uniforme; las vetas salen detrás.
+    vec3 lpE = (uBarcoInv * vec4(xz.x, 0.0, xz.y, 1.0)).xyz;
+    float trasE = uCasco.x - lpE.z;
+    vec2 rumbo = normalize(vec2(uBarcoInv[0][2], uBarcoInv[2][2]) + 1e-6);
+    float alo = dot(xz, rumbo), tra = dot(xz, vec2(-rumbo.y, rumbo.x));
+    // Vetas de ~2 m de ancho y ~12 m de largo: más finas las borraba la difusión en la
+    // rejilla de 0.5 m.
+    float vetas = ruidoE(vec2(alo * 0.08, tra * 0.45)) * 0.7 + ruidoE(vec2(alo * 0.2, tra * 1.0) + 5.3) * 0.3;
+    float moteado = mix(clamp((vetas - 0.5) * 4.0, -0.95, 0.95) + 1.0, 1.0, 0.7 * (1.0 - smoothstep(0.0, 3.0, trasE)));
     // Sin hélice (velero) el casco deja mucha menos agua blanca que una lancha.
-    f += abs(dAhora - dAntes) * mix(0.2, 0.5, uHelice);
+    f += abs(dAhora - dAntes) * mix(0.2, 0.5, uHelice) * moteado;
     // La boya arrastrada rompe el agua en su borde y deja burbujas detrás. La ola de
     // proa de un cuerpo romo rompe en cuanto el Froude pasa de ~0.5 (V > 1.7 m/s para
     // 1.2 m) y el aire que atrapa crece con V², no con V: con el término lineal solo,
@@ -2822,7 +2847,7 @@ void main(){
     float tras = uCasco.x - lp.z;
     float chorro = step(0.0, tras) * (1.0 - smoothstep(0.0, 3.0, tras))
                  * (1.0 - smoothstep(0.3, 0.6 + tras * 0.1, abs(lp.x))) * uHelice;
-    f += chorro * uVelBarco * 0.5 * uDt;
+    f += chorro * uVelBarco * 0.5 * uDt * moteado;
   }
   // Crestas locales empinadas que rompen.
   vec2 uv = (ij + 0.5) / uSimN, tx = vec2(1.0 / uSimN, 0.0);

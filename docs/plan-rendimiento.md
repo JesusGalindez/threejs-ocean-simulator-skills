@@ -131,10 +131,36 @@ Lo que queda claro al medir la serie de fotogramas:
   fotogramas duran lo mismo y los fps no cambian: la lectura no quita rendimiento, lo
   reparte a golpes (ritmo desigual, se nota como tirón).
 
-**Siguiente:**
-1. El ritmo desigual de la lectura: probar a leer de otra forma (p. ej. al principio
-   del fotograma, antes de encolar nada) y medir la serie.
-2. GPU: escena (shader del agua, F3) y simulación local, que son lo que más pesa.
+### Ritmo de la lectura: probado, sin arreglo que valga (2026-09-25)
+
+Serie de fotogramas en Safari, Brisa. «Lectura / resto» = intervalo medio de los
+fotogramas que piden la lectura frente a los demás.
+
+| Variante | 72 % | Completa |
+|---|---|---|
+| actual (`readPixels` a PBO cada 2) | 38 fps · 30-33 / 19-23 ms | 17-18 fps · 86-90 / 26-29 ms |
+| pedir al empezar el fotograma | 25 fps · peor | 15,5 fps |
+| `readPixels` de RGBA8 en vez de float | 34 fps · 40 / 19 ms | 16,8 fps · igual |
+| transform feedback + copia a buffer (sin `readPixels`) | 32,7 fps · 31,5 / 30,7 ms | 15,4 fps · 70 / 63 ms |
+| sin `readPixels` (sin datos) | — | 16,2 fps · 64 / 62 ms |
+| leer cada fotograma | 33-37 fps · sigue alternando | 17 fps |
+
+`[VERIFICADO]` Safari espera a la GPU en cualquier `readPixels` a PBO, sea cual sea el
+formato. Sin él el ritmo sale uniforme, pero la media baja un 10-15 %: la espera frena
+a la CPU y evita que se adelante varios fotogramas a la GPU. Se deja como está.
+
+La forma de tener ritmo uniforme sin perder media es F4.3: tope a 30 fps estables.
+Al 72 % los fotogramas ya alternan 19 / 33 ms; con el tope todos durarían 33.
+
+### Opciones de quitar reflejo y sombras (2026-09-25, sin commit)
+
+Casillas «reflejo del barco» y «sombra del barco» en Flotación y estela; la sombra de
+nubes a 0 deja de hornearse. `[VERIFICADO]` en Safari al 72 %, dos pares alternados:
+43,2 → 44,2 y 38,0 → 39,3 fps con las tres apagadas (+3 %). Sin errores; el reflejo del
+barco y de la boya desaparecen, lo demás igual.
+
+**Siguiente:** decidir F4.3 (criterio del usuario: 30 fps estables frente a ~38
+irregulares) y la GPU: escena (shader del agua, F3) y simulación local.
 
 ---
 

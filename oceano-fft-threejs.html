@@ -1065,6 +1065,9 @@ const P = {
 
   // Flotación y estela (§4.6)
   flotadores: true,
+  // Pasadas de los barcos que se pueden quitar para ganar fps (F0: ~5 % y ~3 % de la GPU).
+  reflejoBarco: true,
+  sombraBarco: true,
   tipoBarco: 'velero',
   pilotar: false,
   interaccion: true,
@@ -6037,7 +6040,7 @@ function pintaReflejo(){
   // de leer el target (uObjetos.x = 0.75: sombra y espuma de contacto siguen activas).
   _pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   _frustum.setFromProjectionMatrix(_pv);
-  if (!reflejoVisible(barco, tipoBarco.radioRefl) && !reflejoVisible(boya, 2.0)){ u.uObjetos.value.x = 0.75; return; }
+  if (!P.reflejoBarco || (!reflejoVisible(barco, tipoBarco.radioRefl) && !reflejoVisible(boya, 2.0))){ u.uObjetos.value.x = 0.75; return; }
   const prevClear = renderer.getClearColor(_clear).getHex(), prevAlpha = renderer.getClearAlpha();
   renderer.setRenderTarget(reflRT);
   renderer.setClearColor(0x000000, 0);
@@ -7048,6 +7051,7 @@ let skySig = '';
 let cloudT = 0;
 let espumaT = 0;
 let bakeTimer = 1;
+let sombraNubesAntes = true;   // ¿se horneaba la sombra de nubes el fotograma anterior?
 /* Bandas del rehorneado y tiempo de una vuelta completa. Escalan con el área del mapa:
    medido en la Intel HD 6000, una banda de 1/16 cuesta 8.5 ms a 1024 y 28 ms a 2048.
    Con 16·(w/1024)² bandas y 0.8·(w/1024)² s por vuelta el gasto por segundo es el
@@ -7550,6 +7554,8 @@ gFlota.add(P, 'velBarco', 0, 12, 0.1).name('velocidad de la lancha (m/s)');
 gFlota.add(estadoBarco, 'nudos').name('velocidad actual (nudos)').listen().disable();
 gFlota.add(P, 'intensidadEstela', 0, 1.5, 0.01).name('intensidad de estela');
 gFlota.add(P, 'interaccion').name('agua interactiva');
+gFlota.add(P, 'reflejoBarco').name('reflejo del barco');
+gFlota.add(P, 'sombraBarco').name('sombra del barco');
 gFlota.add({ soltarBoya }, 'soltarBoya').name('soltar la boya desde arriba');
 
 const gView = gui.addFolder('Vista');
@@ -7622,12 +7628,16 @@ const PRESETS = {
    configuración de siempre (la de P por defecto). Con resolución dinámica el nivel
    solo fija el techo: si los fps caen, se sigue bajando la escala de píxeles. */
 const CALIDADES = {
-  'Baja':  { resolucion: 128, cascadas: 2, resolucionCielo: 1024,  resolucionDinamica: true,  fpsObjetivo: 30, rayosLuz: 0, simResolucion: 128 },
+  'Baja':  { resolucion: 128, cascadas: 2, resolucionCielo: 1024,  resolucionDinamica: true,  fpsObjetivo: 30, rayosLuz: 0, simResolucion: 128,
+             reflejoBarco: false, sombraBarco: false },
   // Media apunta a 30 fps (antes 50): con 50 la resolución dinámica bajaba hasta el 50 %
   // en equipos modestos y la imagen salía borrosa; con 30 se queda en el 72-85 %.
-  'Media': { resolucion: 256, cascadas: 3, resolucionCielo: 1024, resolucionDinamica: true,  fpsObjetivo: 30, rayosLuz: 1, simResolucion: 256 },
-  'Alta':  { resolucion: 256, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: false, fpsObjetivo: 50, rayosLuz: 1, simResolucion: 256 },
-  'Ultra': { resolucion: 512, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: false, fpsObjetivo: 50, rayosLuz: 1, simResolucion: 256 },
+  'Media': { resolucion: 256, cascadas: 3, resolucionCielo: 1024, resolucionDinamica: true,  fpsObjetivo: 30, rayosLuz: 1, simResolucion: 256,
+             reflejoBarco: true, sombraBarco: true },
+  'Alta':  { resolucion: 256, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: false, fpsObjetivo: 50, rayosLuz: 1, simResolucion: 256,
+             reflejoBarco: true, sombraBarco: true },
+  'Ultra': { resolucion: 512, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: false, fpsObjetivo: 50, rayosLuz: 1, simResolucion: 256,
+             reflejoBarco: true, sombraBarco: true },
 };
 function aplicaCalidad(nombre){
   const c = CALIDADES[nombre];
@@ -7780,7 +7790,8 @@ function frame(){
   solFlot.target.updateMatrixWorld();
   barco.updateMatrixWorld();
   waterUniforms.uBarcoInv.value.copy(barco.matrixWorld).invert();
-  if (P.flotadores && sunDir.y > 0.02) actualizaSombraBarco();
+  if (P.flotadores && sunDir.y > 0.02 && P.sombraBarco) actualizaSombraBarco();
+  else if (!P.sombraBarco) waterUniforms.uSombraBarcoMat.value.makeScale(0, 0, 0).setPosition(10, 10, 10);
   waterUniforms.uBoya.value.set(boya.position.x, boya.position.y + 0.25, boya.position.z, 0.6);
   waterUniforms.uObjetos.value.set(P.flotadores ? 1 : 0, barco.userData.agit || 0,
                                    boya.userData.agit || 0, estadoBarco.vel);
@@ -7988,12 +7999,15 @@ function frame(){
     (skyPhys.uCloudDrift.value.x - derivaVista.x) * Math.max(P.nubesEscala, 0.05) / 0.0007,
     (skyPhys.uCloudDrift.value.y - derivaVista.y) * Math.max(P.nubesEscala, 0.05) / 0.0007,
     P.nubesAltura + 0.5 * P.nubesEspesor);
-  if (cambioCielo || lejosDelCentro || (nubesVivas && bakeTimer > 1 / 12)){
+  const sombraNubesViva = P.sombraNubes > 0;
+  if (sombraNubesViva && (cambioCielo || lejosDelCentro || !sombraNubesAntes ||
+                          (nubesVivas && bakeTimer > 1 / 12))){
     bakeTimer = 0;
     sombraUniforms.uSombraCentro.value.set(camera.position.x, camera.position.z);
     blit(sombraMat, sombraRT);
     waterUniforms.uSombra.value.set(camera.position.x, camera.position.z, SOMBRA_RADIO);
   }
+  sombraNubesAntes = sombraNubesViva;
 
   pasoSimLocal(dtEsc);
   depositaImpactos();

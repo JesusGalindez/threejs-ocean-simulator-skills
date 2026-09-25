@@ -104,6 +104,9 @@ corriente, conservativo (se concentra en crestas), con:
 - **Sombra por mapa de sombra real** (`actualizaSombraBarco`): el barco dibujado desde
   el sol en una cámara ortográfica ajustada a su esfera, profundidad RGBA 1024², PCF 3×3
   en el agua. La aproximación caja + corte salía como un rectángulo suelto.
+- Casillas `reflejoBarco` y `sombraBarco` (carpeta Flotación) para quitar las dos pasadas
+  y ganar fps (~3 % al 72 % en la HD 6000). Sin reflejo, `uObjetos.x = 0.75` como fuera de
+  cámara (también se va el de la boya); sin sombra, `uSombraBarcoMat` manda todo fuera del mapa.
 
 ## 7. Añadir un barco nuevo
 

@@ -1,0 +1,229 @@
+# Plan de rendimiento
+
+Objetivo: que **Media** mantenga 30 fps estables en la Intel HD 6000 con más
+resolución que ahora (hoy no llega a 30 fps ni al 72 %), sin perder nada de lo que se
+ve. Se mide en Safari con `arnes/safari-sonda.mjs`, alternando A/B (el Mac se calienta).
+
+Marcas como en `mejoras-oceano.md`: `[VERIFICADO]`, `[SOSPECHA]` o `[NO PROBADO]`.
+
+---
+
+## 0. Lo que ya está hecho (no repetir)
+
+Buena parte de los trucos clásicos ya están en el archivo:
+
+| Truco | Dónde |
+|---|---|
+| Resolución dinámica (consolas de los 90) | `NIVELES_RES`, `controlResolucion` |
+| Reflejo de objetos a media resolución | `reflRT` en `ajustaTamano` |
+| Cielo horneado y rehecho por bandas, con acumulación temporal | `BANDAS_CIELO`, `reconCielo` |
+| Cascadas a distinto ritmo (entrelazado temporal) | `INTERVALO_CASCADA = [0.1, 0.05, 0]` |
+| Lectura GPU→CPU asíncrona (PBO + fence) cada 2 fotogramas | `muestreaOlasLocales` |
+| Cubo de entorno cada 2 s; sombra de nubes a 12 Hz | `actualizaEntorno`, `bakeTimer` |
+| Ramas de buceo y fondo compiladas solo si hacen falta | `defines` BUCEO / FONDO |
+| Reflejo se salta si barco y boya están fuera de cámara | `reflejoVisible` |
+
+Descartados: simulación local a 128 (ahorra ~2 ms y baja la ola de proa un 40 %).
+No aplican aquí: lightmaps (el sol se mueve), impostores (solo hay dos objetos),
+niebla para cortar distancia (el horizonte es infinito por diseño).
+
+Consecuencia: lo que queda **no se puede adivinar**. Primero hay que medir.
+
+---
+
+## F0. Perfil por pasada (obligatorio antes de tocar nada)
+
+Hoy solo se sabe `[VERIFICADO]` que el MSAA cuesta ~15 ms, que bajar a la mitad de
+resolución ahorra ~13 ms y que el coste fijo ronda los 26 ms. No se sabe qué parte de esos
+26 ms es FFT, simulación local, bandas de cielo, reflejo, agua o bloom.
+
+- Envolver cada grupo de pasadas con `EXT_disjoint_timer_query_webgl2` (Chrome con GPU
+  real; comprobar el renderer, que no sea SwiftShader): FFT por cascada, simulación local,
+  banda de cielo, sombra, entorno, reflejo, escena principal (agua, cielo, barco),
+  bloom y salida.
+- Safari no tiene timer query: allí, A/B apagando cada pasada.
+- Medir **p50 y p95 del tiempo de fotograma**, no solo la media de fps: los tirones
+  cuentan igual que la media.
+- Escenas: Brisa de tarde y Temporal, calidad Media, con y sin barco en pantalla.
+
+**Hecho cuando:** hay una tabla de ms por pasada cuya suma cuadra con el fotograma
+(±15 %). Con esa tabla se reordenan las fases siguientes: primero la que más pese.
+
+### Resultado F0 (2026-09-24, Safari, HD 6000, carga < 6)
+
+`[VERIFICADO]` con `arnes/perfil-pasadas.mjs`. `gl.finish()` no espera a la GPU en Safari;
+se sincroniza leyendo un píxel. Al esperar tras cada sección la GPU baja de reloj y
+todo sale ~2,3 veces más lento que en el fotograma real (perfil de 63 ms frente a
+27 ms reales al 72 %): **valen las proporciones, no los ms absolutos**. Cada sección
+lleva además ~0,5 ms fijos de la espera (`impactos`, que no hace nada en GPU, marca 0,5).
+
+Sin instrumentar, Brisa: 17 fps a resolución completa con MSAA (p50 37 ms, p95 157) y
+30 fps al 72 % (p50 27 ms, p95 63). Temporal al 72 %: 25 fps (p50 39, p95 75).
+
+Reparto al 72 % (Media real), % del total instrumentado:
+
+| Pasada | Brisa | Temporal | Nota |
+|---|---|---|---|
+| escena (agua, cielo, barco) | 24 % | 30 % | shader del agua → F3 |
+| simulación local | 17 % | 20 % | paso fijo 1/30 s |
+| bandas de cielo | 17 % | 7 % | 11 ms por banda en Brisa, 14-20 bandas/s |
+| FFT | 10 % | 10 % | F2 rinde poco |
+| bloom | 5 % | 5 % | a resolución completa 11 % |
+| reflejo + sombra del barco | 7 % | 7 % | |
+| lectura de olas | 2 % | 1,5 % | la CPU (`alturaOleajeCPU`) es 1,4 ms |
+| entorno | 4 ms cada 2 s | | pico pequeño |
+
+Conclusiones:
+- **Nueva F-1 (antes que todo): ritmo del cielo.** `PERIODO_CIELO` = 0,8 s en Media: el
+  cielo entero se rehace más de una vez por segundo aunque las nubes se muevan
+  décimas de grado. Alargarlo a 3-4 s recorta ~4/5 de ese 17 %. Riesgo: el promedio
+  temporal de las nubes converge más despacio tras un cambio; hay que mirarlo.
+- **Simulación local** es la segunda partida: revisar cuántas pasadas hace por paso.
+- **F1 y F2 bajan de prioridad**: bloom y FFT pesan poco al 72 %.
+- La CPU de `frame()` es 21-32 ms por fotograma sin instrumentar y las secciones solo
+  suman ~11: hay ~10 ms de JavaScript fuera de ellas (flotación, gotas, `muestreaAltura`
+  de la cámara, uniforms). Medirlo con secciones solo de CPU.
+
+### F-1 hecho: ritmo del cielo (2026-09-25, sin commit)
+
+- `PERIODO_CIELO` 0.8 → 3.2 s en Media (`3.2 * f`, mínimo 1 s).
+- La deriva del horneado queda fija durante una vuelta (`uCloudDrift` propio en
+  `skyBakeMat`): todas las bandas de un mapa salen con las nubes en el mismo sitio.
+- La consulta (`skyUv`, en `SKY_SAMPLE`) reproyecta el mapa a la deriva actual con
+  `uReproyVista` y `reproyNube()` (en `COMMON`, compartida con el horneado).
+- Mezcla de historia: media exacta en las primeras vueltas (1/2, 1/3…), luego 0.1.
+
+`[VERIFICADO]` en Safari, alternando A/B:
+- Bandas de cielo: 9,6-10 → 2,4-2,7 ms por fotograma en el perfil (del 18,6 % al 5 %).
+- Reproyección: sin coste medible (tres rondas con y sin ella, «escena» igual).
+- Saltos del cielo con las nubes a velocidad 6 (diferencia media entre fotogramas):
+  antes el cielo estaba quieto y saltaba ~1,1 unas 9 veces en 10 s; ahora se mueve
+  continuo (p50 0,05-0,08) y salta ~1,2 unas 2 veces en 10 s. Sin reproyección el salto
+  sería 5,1. El resto del salto es de las capas altas (cirros), que derivan a otra
+  velocidad angular que la capa de cúmulos con la que se reproyecta.
+- **Los fps al 72 % no suben** (~28-33 antes y después). Al quitar trabajo de GPU las
+  demás pasadas salen ~18 % más lentas en el perfil: `[SOSPECHA]` la GPU baja de reloj
+  porque el fotograma lo limita la CPU (25-28 ms de `frame()` frente a 32-36 ms de
+  intervalo). Falta el A/B a resolución completa (donde manda la GPU) con la máquina
+  libre: la tanda del 2026-09-25 salió con Chrome reproduciendo vídeo.
+
+### F-2 hecho: el fence de la lectura de olas (2026-09-25, sin commit)
+
+CPU por función (con Chrome cerrado; Brisa al 72 % va a 36-39 fps): `muestreaOlasLocales`
+se comía 10,7 ms por fotograma en Brisa y 17,9 en Temporal, todo en `gl.fenceSync()`
+(14,4 ms de media, hasta 101 ms). En Safari `fenceSync` espera a que el proceso de GPU
+procese todo lo encolado; a mitad del fotograma eso es casi todo el fotograma.
+Arreglo: el fence se crea al empezar el fotograma siguiente (`creaFenceMuestreo`), con
+la cola vacía. La lectura y su ritmo no cambian.
+
+`[VERIFICADO]`:
+- `fenceSync`: 14,4 → 0,05 ms por fotograma (pico 101 → 1 ms).
+- CPU de `frame()`, p95: 55-87 → 20-23 ms. Sin picos de JavaScript.
+- `mide-fluido.sh`: igual que antes (remolino 2,12 frente a 2,08, dentro del ruido).
+- A/B largo al 72 %, cuatro pares alternados, original frente a cielo + fence:
+  30,2 → 32,0 fps de media (+6 %; gana en 3 de 4 pares).
+
+Lo que queda claro al medir la serie de fotogramas:
+- **Manda la GPU, no la CPU** (la sospecha de F-1 era falsa): la mediana del intervalo
+  engañaba. Los fotogramas que piden la lectura duran 33 ms y los demás 19 (al 72 %);
+  a resolución completa 90 frente a 26, con uno de ~170 ms cada 4. Es el
+  `readPixels` al PBO: Safari espera a la GPU en su proceso. Sin `readPixels` todos los
+  fotogramas duran lo mismo y los fps no cambian: la lectura no quita rendimiento, lo
+  reparte a golpes (ritmo desigual, se nota como tirón).
+
+**Siguiente:**
+1. El ritmo desigual de la lectura: probar a leer de otra forma (p. ej. al principio
+   del fotograma, antes de encolar nada) y medir la serie.
+2. GPU: escena (shader del agua, F3) y simulación local, que son lo que más pesa.
+
+---
+
+## F1. Composer más ligero: formato y bloom
+
+`[SOSPECHA]` La GPU integrada va limitada por ancho de banda y el composer mueve mucho.
+
+1. **Formato empaquetado.** `composerRT` es RGBA HalfFloat (8 bytes por píxel). Pasarlo a
+   `R11F_G11F_B10F` (4 bytes) conserva HDR para el bloom y reduce el tráfico a la mitad.
+   Riesgo: menos precisión en el azul y banding en el degradado del cielo. Se corrige con
+   el punto 3.
+2. **Bloom de filtro dual (Kawase).** `UnrealBloomPass` hace desenfoque gaussiano
+   separable a 5 niveles. El filtro dual (bajar y subir de resolución con 4-5 lecturas
+   por paso, empezando a 1/2) da un halo parecido con muchas menos lecturas.
+3. **Dithering en la salida** (el truco de las paletas de 256 colores): ruido azul o
+   Bayer de ±0.5/255 antes de cuantizar, en `OutputPass`. Borra el banding del cielo.
+
+**Verificación:** ms del bloom antes y después (F0); comparar capturas del disco solar
+al atardecer y del cielo con degradado (sin bandas visibles, halo de tamaño parecido).
+
+---
+
+## F2. FFT con menos pasadas
+
+Cada cascada hace ~21 dibujos por actualización: espectro, 16 mariposas radix-2
+(2·log2 256), ensamblado, derivadas, momentos y copia. En Intel cada pasada tiene un
+coste fijo aparte de sus píxeles.
+
+1. **Quitar la copia `dispPrev`**: alternar dos targets de desplazamiento en vez de
+   copiar. Un dibujo menos por cascada, sin cambio de resultado.
+2. **Derivadas y momentos en una pasada con MRT** (`WebGLRenderTarget` con `count: 2`):
+   comparten lecturas. Otro dibujo menos.
+3. **Radix-4 (Stockham)**: 8 pasadas en vez de 16 por cascada. El cambio más grande
+   de la fase.
+
+**Verificación:** el desplazamiento y las normales tienen que salir iguales al bit o con
+error < 1e-4 (`readRenderTargetPixels` antes y después, con semilla fija). Después
+`arnes/verifica-espectro.mjs` y `arnes/mide-fluido.sh`.
+
+---
+
+## F3. LOD por píxel en el agua
+
+`[SOSPECHA]` El fragment shader del agua (~700 líneas) aplica el mismo trabajo a un
+píxel del horizonte que a uno junto al barco.
+
+- A partir de la distancia a la que la cascada fina ya está en su último mip, no
+  leerla.
+- Fuera de la zona de simulación local, saltarse estela, huella del barco y espuma de
+  contacto (ramas uniformes por bloques de píxeles; baratas en GPU).
+- Malla proyectada: menos filas cerca del horizonte, donde se juntan muchos vértices
+  en pocos píxeles.
+
+Solo si F0 confirma que el agua es de lo que más pesa.
+
+**Verificación:** diferencia de capturas < umbral en 4 encuadres; comprobar que no
+aparece ninguna línea de corte donde cambia el LOD (mirar varios segundos en
+movimiento, porque al usuario le molesta lo que parpadea).
+
+---
+
+## F4. Suavidad: quitar picos
+
+La media puede mejorar y seguir habiendo tirones. Picos conocidos `[VERIFICADO]`:
+
+1. **Bandas de cielo**: 11-23 ms cada una en la HD 6000. Duplicar `BANDAS_CIELO`
+   (bandas más finas): mismo coste por segundo, la mitad de pico.
+2. **Entorno (cubo + PMREM, 3-5 ms cada 2 s)**: una cara del cubo por fotograma
+   (6 fotogramas) y el PMREM en el séptimo.
+3. **Tope a 30 fps estable** (el truco de las consolas): si Media no sostiene 60, pintar
+   un fotograma de cada dos de `requestAnimationFrame`. 30 regulares se ven mejor que un
+   ritmo que salta entre 22 y 28. Casilla en el panel, activada en Media y Baja.
+
+**Verificación:** p95 del tiempo de fotograma antes y después (F0).
+
+---
+
+## F5. No pintar si no cambia nada (menor)
+
+Con la pausa activa y la cámara quieta, no llamar a `composer.render()`. Ahorra
+batería y calor. Así el Mac tampoco se calienta mientras se deja abierto.
+
+---
+
+## Orden y criterio de éxito
+
+F0, después F4.1-F4.2 (sin riesgo visual), F2.1-F2.2 (sin cambio de resultado) y luego
+F1, F2.3, F3 y F4.3, en el orden que diga la tabla de F0.
+
+Éxito: Media a 30 fps estables en la HD 6000 al 85 % o más de resolución, con p95 < 40 ms,
+y las baterías de física (`mide-fluido.sh`) iguales. Un commit por fase, solo cuando lo
+pida el usuario.

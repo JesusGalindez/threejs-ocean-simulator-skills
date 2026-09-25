@@ -47,6 +47,10 @@ node bateria.mjs                                 # batería §5.3 completa
   tabla `UMBRAL_MONAHAN` del HTML. Rehazla si cambias generación, disipación, umbral
   de plegado o choppiness por defecto.
 - `revista-visual.mjs` — barrido Calma/Brisa/Temporal con capturas (cierre artístico).
+- `perfil-pasadas.mjs` (+ `perfil-pasadas.js`) — F0 de `docs/plan-rendimiento.md`: ms por
+  pasada (FFT, simulación local, lectura de olas, reflejo, escena, bloom…) y p50/p95 del
+  tiempo de fotograma, en Safari vía la sonda. Uso: `node perfil-pasadas.mjs [html] [segundos]`;
+  JSON completo en `/tmp/perfil-pasadas.json`. Medir con la máquina descargada.
 - `diag*.mjs` — diagnósticos puntuales de una sesión (histórico, no forman batería).
 - `safari-mira.sh` — abre el original en Safari y captura (observación manual en GPU real).
 - `safari-sonda.mjs` — sonda en GPU real sin safaridriver: abre en Safari una copia con

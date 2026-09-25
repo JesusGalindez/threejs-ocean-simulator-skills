@@ -24,7 +24,7 @@ for (const [corto, preajuste] of ESCENAS)
     for (const activo of [false, true])
       escenas.push({
         nombre: `${corto}-n${nivel}-${activo ? 'perfil' : 'limpia'}`,
-        cfg: { preajuste, flotadores: true },
+        cfg: { preajuste, flotadores: true, tope30: false },   // sin tope: se mide lo que da la GPU
         antes: `if (!window.__perfil){ ${instala} }
                 __perfil.fijaNivel(${nivel}); __perfil.reinicia(false);
                 setTimeout(() => __perfil.reinicia(${activo}), ${(ESPERA - 0.5) * 1000});`,

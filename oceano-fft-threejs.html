@@ -1167,6 +1167,10 @@ const P = {
   resolucionDinamica: true,
   simResolucion: 256,  // rejilla de la simulación local de interacción (128 o 256)
   fpsObjetivo: 30,
+  // Pinta como mucho a 30 fps, en fotogramas alternos de la pantalla. En Safari la
+  // lectura de olas hace que los fotogramas alternen 19 y 33 ms (docs/plan-rendimiento.md):
+  // 30 fps parejos se ven más suaves que ~38 a golpes, y el equipo se calienta menos.
+  tope30: true,
 };
 
 /* --------------------------------------------------------------- Escena */
@@ -7035,7 +7039,9 @@ function controlResolucion(realMs){
       resDin.bloqueo = Math.min(resDin.bloqueo * 2, 64);
     resDin.nivel++; resDin.espera = 1; resDin.subidaEn = -1;
     ajustaTamano();
-  } else if (fps > P.fpsObjetivo * 1.12 && resDin.nivel > 0){
+  } else if (fps > P.fpsObjetivo * (P.tope30 ? 0.95 : 1.12) && resDin.nivel > 0){
+    // Con el tope no se puede ver sobrante por encima de 30: se sube cuando se sostiene
+    // pegado al tope, y si no aguanta la subida se deshace y se espera más (bloqueo).
     if (--resDin.bloqueo > 0) return;
     resDin.nivel--; resDin.espera = 1; resDin.subidaEn = resDin.reloj; resDin.bloqueo = 4;
     ajustaTamano();
@@ -7629,15 +7635,15 @@ const PRESETS = {
    solo fija el techo: si los fps caen, se sigue bajando la escala de píxeles. */
 const CALIDADES = {
   'Baja':  { resolucion: 128, cascadas: 2, resolucionCielo: 1024,  resolucionDinamica: true,  fpsObjetivo: 30, rayosLuz: 0, simResolucion: 128,
-             reflejoBarco: false, sombraBarco: false },
+             reflejoBarco: false, sombraBarco: false, tope30: true },
   // Media apunta a 30 fps (antes 50): con 50 la resolución dinámica bajaba hasta el 50 %
   // en equipos modestos y la imagen salía borrosa; con 30 se queda en el 72-85 %.
   'Media': { resolucion: 256, cascadas: 3, resolucionCielo: 1024, resolucionDinamica: true,  fpsObjetivo: 30, rayosLuz: 1, simResolucion: 256,
-             reflejoBarco: true, sombraBarco: true },
+             reflejoBarco: true, sombraBarco: true, tope30: true },
   'Alta':  { resolucion: 256, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: false, fpsObjetivo: 50, rayosLuz: 1, simResolucion: 256,
-             reflejoBarco: true, sombraBarco: true },
+             reflejoBarco: true, sombraBarco: true, tope30: false },
   'Ultra': { resolucion: 512, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: false, fpsObjetivo: 50, rayosLuz: 1, simResolucion: 256,
-             reflejoBarco: true, sombraBarco: true },
+             reflejoBarco: true, sombraBarco: true, tope30: false },
 };
 function aplicaCalidad(nombre){
   const c = CALIDADES[nombre];
@@ -7697,6 +7703,7 @@ function refresh(){ gui.controllersRecursive().forEach(c => c.updateDisplay()); 
 const gBasico = gui.addFolder('Escena');
 gBasico.add(actions, 'preajuste', Object.keys(PRESETS)).name('preajuste').onChange(v => { applyPreset(v); refresh(); });
 gBasico.add(actions, 'calidad', Object.keys(CALIDADES)).name('calidad').onChange(aplicaCalidad);
+gBasico.add(P, 'tope30').name('tope 30 fps (ritmo estable)');
 gBasico.add(P, 'tipoCielo', Object.keys(TIPOS_CIELO)).name('tipo de cielo').onChange(aplicaCielo);
 gBasico.add(P, 'region', Object.keys(REGIONES)).name('región').onChange(aplicaCielo);
 gBasico.add(P, 'tipoBarco', { 'velero de 12 m': 'velero', 'lancha de 5.5 m': 'lancha', 'yate D50 de 15 m': 'yate' })
@@ -7725,8 +7732,16 @@ let fpsAcc = 0, fpsCount = 0, lastTime = performance.now();
 const elFps = document.getElementById('hFps');
 const elHs = document.getElementById('hHs');
 
+let ultimoCuadro = 0;
 function frame(){
   requestAnimationFrame(frame);
+  // Tope de 30 fps: se salta la llamada si no han pasado ~33 ms desde el último cuadro
+  // pintado (4 ms de margen para el vaivén de requestAnimationFrame a 60 Hz).
+  if (P.tope30){
+    const t = performance.now();
+    if (t - ultimoCuadro < 1000 / 30 - 4) return;
+    ultimoCuadro = t;
+  }
   const dt = Math.min(clock.getDelta(), 0.08);
   creaFenceMuestreo();
 

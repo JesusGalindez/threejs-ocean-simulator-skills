@@ -159,7 +159,24 @@ nubes a 0 deja de hornearse. `[VERIFICADO]` en Safari al 72 %, dos pares alterna
 43,2 → 44,2 y 38,0 → 39,3 fps con las tres apagadas (+3 %). Sin errores; el reflejo del
 barco y de la boya desaparecen, lo demás igual.
 
-**Siguiente:** decidir F4.3 (criterio del usuario: 30 fps estables frente a ~38
+### F4.3 hecho: tope de 30 fps (2026-09-25)
+
+Casilla «tope 30 fps (ritmo estable)» en Escena; activada en Baja y Media. Con el tope,
+la resolución dinámica sube cuando se sostiene pegada a 30 (0,95 del objetivo) y deshace
+si no aguanta. Las pruebas de coste llevan `tope30: false`.
+
+`[VERIFICADO]` en Safari, Brisa, resolución dinámica real, dos pares alternados
+(intervalo entre renders reales, no llamadas a requestAnimationFrame):
+
+| | pintados | p50 | p95 | nivel que acaba usando |
+|---|---|---|---|---|
+| sin tope | 30,3-31,5 fps | 19-22 ms | 77-94 ms | 2-3 |
+| con tope | 27,9-28,5 fps | 34-35 ms | 45-48 ms | 2-3 |
+
+Los tirones grandes se quedan en la mitad; se pierden ~2 fps de media. Un ~30 % de los
+cuadros aún tarda 37-50 ms (los de la lectura de olas pasan de 33 ms).
+
+**Siguiente:** F3 (criterio del usuario: 30 fps estables frente a ~38
 irregulares) y la GPU: escena (shader del agua, F3) y simulación local.
 
 ---

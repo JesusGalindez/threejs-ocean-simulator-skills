@@ -1312,15 +1312,17 @@ float tauBruma(float y0, float dy, float d){
 }
 // Radiancia de la bruma: gotas y sal dispersan casi sin color (gris), iluminadas por el
 // cielo medio y por el sol, con un halo hacia delante alrededor de él.
-vec3 colorBruma(vec3 dir){
+// cm = media del cielo, ls = luz del sol con la sombra media de nubes. El agua los pasa
+// ya calculados (los mismos para todo el píxel); los demás usan colorBruma(dir).
+vec3 colorBrumaCon(vec3 dir, vec3 cm, vec3 ls){
   vec3 sun = normalize(uSunDir);
-  vec3 cm = 0.5 * (skySampleLod(vec3(0.0, 1.0, 0.0), uSkyLod.y).rgb
-                 + skySampleLod(normalize(vec3(1.0, 0.25, 0.0)), uSkyLod.y).rgb);
-  float somb = mix(1.0, textureLod(uSombraTex, vec2(0.5), uSombraMip).r, uSombraFuerza);
-  vec3 ls = luzSol(sun, 0.0) * somb;
   float g = pow(max(dot(dir, sun), 0.0), 6.0);
   vec3 c = cm * 0.9 + ls * (0.08 * max(sun.y, 0.0) + 0.25 * g);
   return mix(c, vec3(dot(c, vec3(0.299, 0.587, 0.114))), 0.6);
+}
+vec3 colorBruma(vec3 dir){
+  float somb = mix(1.0, textureLod(uSombraTex, vec2(0.5), uSombraMip).r, uSombraFuerza);
+  return colorBrumaCon(dir, cieloMedioMapa(), luzSol(normalize(uSunDir), 0.0) * somb);
 }
 `;
 
@@ -1387,8 +1389,7 @@ float fresnelDesdeAgua(float ci){
 // bajo el agua cuadra con el color del mar visto desde arriba.
 vec3 luzBaja(out float fracSol){
   vec3 L = normalize(uSunDir);
-  vec3 cm = 0.5 * (skySampleLod(vec3(0.0, 1.0, 0.0), uSkyLod.y).rgb
-                 + skySampleLod(normalize(vec3(1.0, 0.25, 0.0)), uSkyLod.y).rgb);
+  vec3 cm = cieloMedioMapa();
   float somb = mix(1.0, textureLod(uSombraTex, vec2(0.5), uSombraMip).r, uSombraFuerza);
   vec3 sol = luzSol(L, 0.0) * (max(L.y, 0.0) * somb);
   vec3 E = cm + sol;
@@ -2144,6 +2145,13 @@ vec2 skyUv(vec3 d){
 // de golpe, el hardware elegía el mip más alto y se veía una línea vertical
 // discontinua en el cielo. La cúpula siempre magnifica el mapa, así que no pierde nada.
 vec4 skySample(vec3 d){ return textureLod(uSkyTex, skyUv(d), 0.0); }
+// Media del cielo: nivel superior del mipmap en el cénit y a 14° de elevación (u = 0.5,
+// v = sqrt(y)). Coordenadas fijas y sin reproyección: a ese nivel un téxel abarca
+// decenas de grados. Se pedía por píxel con skyUv completo en cinco sitios.
+vec3 cieloMedioMapa(){
+  return 0.5 * (textureLod(uSkyTex, vec2(0.5, 1.0), uSkyLod.y).rgb
+              + textureLod(uSkyTex, vec2(0.5, 0.4924790605), uSkyLod.y).rgb);
+}
 vec4 skySampleLod(vec3 d, float lod){ return textureLod(uSkyTex, skyUv(d), lod); }
 /* Nivel de mipmap que iguala el ancho del lóbulo GGX (del orden de alfa
    radianes) al tamaño angular de un téxel del mapa, que en azimut vale
@@ -2962,8 +2970,7 @@ void main(){
   vec2 uvS = (pos.xz - uSombra.xy) / (2.0 * uSombra.z) + 0.5;
   float somb = mix(1.0, textureLod(uSombraTex, clamp(uvS, 0.002, 0.998), 0.0).r, uSombraFuerza);
   float adelante = pow(max(dot(normalize(pos - cameraPosition), sun), 0.0), 8.0);
-  vec3 cielo = 0.5 * (skySampleLod(vec3(0.0, 1.0, 0.0), uSkyLod.y).rgb
-                    + skySampleLod(normalize(vec3(1.0, 0.25, 0.0)), uSkyLod.y).rgb);
+  vec3 cielo = cieloMedioMapa();
   vColor = 0.8 * (luzSol(sun, 0.0) * somb * (0.2 + 1.2 * adelante) + cielo);
 }
 `;
@@ -3077,10 +3084,57 @@ float espumaEstela(vec2 xz){
 
 `;
 
+/* Ruido de valor y rachas del agua. Lo comparten los dos shaders del agua: las rachas
+   (manchas de 50-300 m) se evalúan por vértice y llegan interpoladas al fragment, como
+   el sombreado de Gouraud; por píxel costaban ~0.9 ms al 72 % en la HD 6000 y la malla
+   ya tiene un vértice cada ~2 píxeles. Necesita uViento declarado antes. */
+const RACHA_GLSL = /* glsl */`
+uniform float uMssSub;     // pendiente cuadrática media que la rejilla no representa
+uniform float uVelViento;    // m/s, para las vetas de viento
+uniform float uRachas;       // intensidad de las rachas sobre el agua (0 = uniforme)
+uniform vec2  uDerivaRacha;  // desplazamiento acumulado del campo de rachas (m)
+uniform float uTiempoRacha;  // s, para que las manchas se formen y se deshagan
+float hashEspuma(vec2 p){
+  vec3 q = fract(vec3(p.xyx) * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+float ruidoEspuma(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hashEspuma(i),               hashEspuma(i + vec2(1.0, 0.0)), u.x),
+             mix(hashEspuma(i + vec2(0.0, 1.0)), hashEspuma(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+/* Rachas de viento sobre el agua (cat's paws). El viento real llega a golpes: donde
+   sopla más, el rizado capilar crece en segundos y la mancha se ve más oscura y mate;
+   en las calmas entre rachas el agua se alisa y refleja el cielo. Las manchas miden
+   de 50 a 300 m, van estiradas a favor del viento, corren a ~0.8 veces su velocidad
+   y se forman y deshacen en decenas de segundos. Devuelve la varianza de pendiente
+   sub-malla local. La variación es aditiva, con la sensibilidad de Cox y Munk
+   (d(mss)/dU = 0.00512 por m/s) y rachas de ±30 % del viento: con calma la varianza
+   media es casi nula (0.0014 a 5 m/s) y multiplicarla no daba contraste, pero es
+   justo cuando las rachas más se ven. Media ~uMssSub: el aspecto medio calibrado no
+   cambia. Solo toca el sombreado: la altura del mar (Hs) no se mueve. Con viento
+   fuerte todo el mar está rizado y el contraste relativo se reduce. */
+float varianzaRacha(vec2 p){
+  if (uRachas <= 0.001) return uMssSub;
+  vec2 q = p - uDerivaRacha;
+  vec2 r = vec2(dot(q, uViento) / 260.0, dot(q, vec2(-uViento.y, uViento.x)) / 150.0);
+  float t = uTiempoRacha * 0.05;
+  float n = mix(ruidoEspuma(r + vec2(0.0, t)), ruidoEspuma(r * 1.9 + vec2(3.1, -t * 1.3)), 0.4);
+  n = mix(n, ruidoEspuma(r * 4.1 + vec2(11.0 + t, 5.0)), 0.25);
+  n = smoothstep(0.30, 0.70, n);
+  float dm = 0.00512 * 0.3 * uVelViento * uRachas * (2.0 * n - 1.0)
+           * (1.0 - 0.6 * smoothstep(8.0, 16.0, uVelViento));
+  return max(uMssSub + dm, 0.25 * uMssSub);
+}
+`;
+
 const WATER_VERT = ESTELA_GLSL + /* glsl */`
 uniform sampler2D uDisp0, uDisp1, uDisp2;
 uniform sampler2D uNorm0, uNorm1, uNorm2; // su canal .w es el jacobiano J
 uniform vec2 uViento;       // dirección del viento (las olas rompen a favor)
+${RACHA_GLSL}
 uniform float uRuptura;     // intensidad del labio (0 = apagado)
 uniform float uUmbralR;     // J por debajo del cual empieza el labio
 uniform vec4 uSizes;      // xyz = tamaño de parche, w = nº de cascadas
@@ -3116,6 +3170,7 @@ varying vec3 vWorld;
 varying vec3 vDisp;
 varying vec2 vXZ;
 varying float vDist;
+varying float vMssRacha;   // varianza de pendiente de las rachas (ver RACHA_GLSL)
 varying vec2 vEstela; // pendiente de la estela (para inclinar la normal en el fragment)
 
 // Estela de Kelvin (§4.6): patrón estacionario en el marco del barco, cuña de
@@ -3249,6 +3304,7 @@ void main(){
   vWorld = wp + d;
   vDisp  = d;
   vXZ    = xz;
+  vMssRacha = varianzaRacha(xz);
   vDist  = dist;
   gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
 }
@@ -3264,7 +3320,6 @@ uniform vec3 uJerlov;      // absorción en m⁻¹ por canal (tipos de Jerlov)
 uniform float uProfOptica; // recorrido óptico característico en m
 uniform vec3  uFoamMix;
 uniform float uNormalStrength, uRoughness, uSpecular, uReflectivity;
-uniform float uMssSub;     // pendiente cuadrática media que la rejilla no representa
 uniform float uSSS, uFoamCut, uFoamSoft, uFoamOpacity, uFog, uView;
 uniform float uRangoMax;   // alcance de la malla proyectada
 uniform vec3  uMalla;      // z = nivel de mipmap máximo, para leer la media del parche
@@ -3273,10 +3328,6 @@ uniform float uUmbralJ;    // J por debajo del cual la superficie pliega y nace 
 uniform float uEspumaGrano;
 uniform vec2  uDerivaEspuma;
 uniform vec2  uViento;       // dirección del viento, para peinar el encaje
-uniform float uVelViento;    // m/s, para las vetas de viento
-uniform float uRachas;       // intensidad de las rachas sobre el agua (0 = uniforme)
-uniform vec2  uDerivaRacha;  // desplazamiento acumulado del campo de rachas (m)
-uniform float uTiempoRacha;  // s, para que las manchas se formen y se deshagan
 uniform vec3  uSombra;       // xy = centro del mapa, z = radio en metros (el mapa va en BRUMA_GLSL)
 uniform float uLluvia;       // 0..1
 uniform sampler2D uSimQ, uSimQPrev, uSimEsp;   // simulación local: altura y agua aireada
@@ -3377,46 +3428,13 @@ varying vec3 vWorld;
 varying vec3 vDisp;
 varying vec2 vXZ;
 varying float vDist;
+varying float vMssRacha;
 varying vec2 vEstela;
 
 /* Grano de espuma. La espuma real tiene textura de burbuja y se deshilacha en vetas;
    el campo del jacobiano es una máscara lisa. Dos octavas en coordenadas de mundo
    que derivan con el viento igual que la advección del propio campo. */
-float hashEspuma(vec2 p){
-  vec3 q = fract(vec3(p.xyx) * 0.1031);
-  q += dot(q, q.yzx + 33.33);
-  return fract((q.x + q.y) * q.z);
-}
-float ruidoEspuma(vec2 p){
-  vec2 i = floor(p), f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hashEspuma(i),               hashEspuma(i + vec2(1.0, 0.0)), u.x),
-             mix(hashEspuma(i + vec2(0.0, 1.0)), hashEspuma(i + vec2(1.0, 1.0)), u.x), u.y);
-}
-/* Rachas de viento sobre el agua (cat's paws). El viento real llega a golpes: donde
-   sopla más, el rizado capilar crece en segundos y la mancha se ve más oscura y mate;
-   en las calmas entre rachas el agua se alisa y refleja el cielo. Las manchas miden
-   de 50 a 300 m, van estiradas a favor del viento, corren a ~0.8 veces su velocidad
-   y se forman y deshacen en decenas de segundos. Devuelve la varianza de pendiente
-   sub-malla local. La variación es aditiva, con la sensibilidad de Cox y Munk
-   (d(mss)/dU = 0.00512 por m/s) y rachas de ±30 % del viento: con calma la varianza
-   media es casi nula (0.0014 a 5 m/s) y multiplicarla no daba contraste, pero es
-   justo cuando las rachas más se ven. Media ~uMssSub: el aspecto medio calibrado no
-   cambia. Solo toca el sombreado: la altura del mar (Hs) no se mueve. Con viento
-   fuerte todo el mar está rizado y el contraste relativo se reduce. */
-float varianzaRacha(vec2 p){
-  if (uRachas <= 0.001) return uMssSub;
-  vec2 q = p - uDerivaRacha;
-  vec2 r = vec2(dot(q, uViento) / 260.0, dot(q, vec2(-uViento.y, uViento.x)) / 150.0);
-  float t = uTiempoRacha * 0.05;
-  float n = mix(ruidoEspuma(r + vec2(0.0, t)), ruidoEspuma(r * 1.9 + vec2(3.1, -t * 1.3)), 0.4);
-  n = mix(n, ruidoEspuma(r * 4.1 + vec2(11.0 + t, 5.0)), 0.25);
-  n = smoothstep(0.30, 0.70, n);
-  float dm = 0.00512 * 0.3 * uVelViento * uRachas * (2.0 * n - 1.0)
-           * (1.0 - 0.6 * smoothstep(8.0, 16.0, uVelViento));
-  return max(uMssSub + dm, 0.25 * uMssSub);
-}
-
+${RACHA_GLSL}
 /* Impactos de lluvia: en cada celda de ~45 cm cae una gota cada ~0.8 s y abre un anillo
    que se expande y se amortigua. Dos capas desplazadas para que no se vea la rejilla.
    Devuelve la pendiente que suma el anillo. */
@@ -3515,7 +3533,7 @@ void main(){
   const float lado = 1.0;
 #endif
   bool bajo = lado < 0.0;
-  float mssRacha = varianzaRacha(vXZ);
+  float mssRacha = vMssRacha;
   float gRacha = clamp(mssRacha / max(uMssSub, 1e-5), 0.25, 3.0);
   vec4 s0 = texture2D(uNorm0, vXZ / uSizes.x);
   vec2 slope = s0.xy * uWeights.x;
@@ -3541,7 +3559,9 @@ void main(){
   float sumaW2m2 = textureLod(uMom0, vXZ / uSizes.x, uMalla.z).w * uFoamMix.x * uFoamMix.x;
   float sumaW2m1 = mp0 * mp0;
 
-  if (uSizes.w > 1.5){
+  // Cada cascada se apaga con la distancia (f): donde ya vale 0 no se lee. Mismo
+  // resultado, y a lo lejos, que es media pantalla, se ahorran sus lecturas.
+  if (uSizes.w > 1.5 && vDist < 3600.0){
     float f = 1.0 - smoothstep(900.0, 3600.0, vDist);
     vec4 s1 = texture2D(uNorm1, vXZ / uSizes.y);
     slope += s1.xy * uWeights.y * f;
@@ -3555,7 +3575,7 @@ void main(){
     sumaW2m1 += mp1 * mp1;
     e1 = uWeights.y * f;
   }
-  if (uSizes.w > 2.5){
+  if (uSizes.w > 2.5 && vDist < 900.0){
     float f = 1.0 - smoothstep(140.0, 900.0, vDist);
     vec4 s2 = texture2D(uNorm2, vXZ / uSizes.z);
     // La cascada fina es la onda corta que la racha levanta: su pendiente escala con
@@ -3577,8 +3597,8 @@ void main(){
   // de pantalla, así el mipmap elegido por el hardware coincide. El peso va al
   // cuadrado porque las cascadas son independientes: Var(Σw·s) = Σw²·Var(s).
   vec3 mom = texture2D(uMom0, vXZ / uSizes.x).xyz * (e0 * e0);
-  if (uSizes.w > 1.5) mom += texture2D(uMom1, vXZ / uSizes.y).xyz * (e1 * e1);
-  if (uSizes.w > 2.5) mom += texture2D(uMom2, vXZ / uSizes.z).xyz * (e2 * e2);
+  if (e1 > 0.0) mom += texture2D(uMom1, vXZ / uSizes.y).xyz * (e1 * e1);
+  if (e2 > 0.0) mom += texture2D(uMom2, vXZ / uSizes.z).xyz * (e2 * e2);
   mom *= uNormalStrength * uNormalStrength;
 
   slope *= uNormalStrength;
@@ -3646,6 +3666,9 @@ void main(){
                    - dot(slope, slope) * (1.0 - fadeFar) * (1.0 - fadeFar), 0.0);
 
   vec3 L = normalize(uSunDir);
+  // Luz del sol a nivel del mar: la misma en todo el píxel; el compilador no la
+  // reaprovechaba entre usos (medido: ~0.9 ms al 72 % en la HD 6000).
+  vec3 luzL = luzSol(L, 0.0);
   float NoV = clamp(dot(N, V), 1e-3, 1.0);
   float NoL = max(dot(N, L), 0.0);
 
@@ -3738,8 +3761,7 @@ void main(){
   float sombraMedia = mix(1.0, textureLod(uSombraTex, vec2(0.5), uSombraMip).r, uSombraFuerza);
   float difusoCielo = 0.14 + 0.86 * (1.0 - sombraMedia) * 0.40;
   // Media del cielo horneado (nivel superior del mipmap): la luz difusa que baja.
-  vec3 cieloMedio = 0.5 * (skySampleLod(vec3(0.0, 1.0, 0.0), uSkyLod.y).rgb
-                         + skySampleLod(normalize(vec3(1.0, 0.25, 0.0)), uSkyLod.y).rgb);
+  vec3 cieloMedio = cieloMedioMapa();
 
   // Especular GGX: el brillo del sol sobre el agua. La rugosidad efectiva suma a la
   // base la varianza de pendiente que el mipmap filtró (estilo LEAN mapping): de
@@ -3758,7 +3780,7 @@ void main(){
   // color fijo y el reflejo seguía blanco y a pleno brillo con el sol en el horizonte,
   // incluso por debajo. De noche se descuenta el oscurecimiento de la luna, que es de
   // todo el cielo: su reflejo sigue siendo lo más brillante del mar.
-  vec3 transDest = luzSol(L, 0.0) / (LUZ_K * mix(1.0, 0.12, uNoche));
+  vec3 transDest = luzL / (LUZ_K * mix(1.0, 0.12, uNoche));
   vec3 sunSpec = uSunCol * transDest * spec * uSpecular * F * sunT;
 
   // Dispersión subsuperficial: las crestas se encienden a contraluz
@@ -3792,7 +3814,7 @@ void main(){
   // oscuro. La luminancia se comprime (exponente 0.35) para no cambiar de golpe el
   // equilibrio de los preajustes; 1.4 es la irradiancia de "Brisa de tarde", donde
   // el factor vale ~1.
-  vec3 Ebaja = cieloMedio + luzSol(L, 0.0) * (max(L.y, 0.0) * sombraMedia);
+  vec3 Ebaja = cieloMedio + luzL * (max(L.y, 0.0) * sombraMedia);
   float EbajaL = max(dot(Ebaja, vec3(0.299, 0.587, 0.114)), 1e-4);
   body *= (Ebaja / EbajaL) * pow(EbajaL / 1.4, 0.35);
 
@@ -3845,7 +3867,7 @@ void main(){
       vec3 T = refract(-V, Nb, 1.333);
       vec3 cieloT = skySampleLod(normalize(vec3(T.x, max(T.y, 0.002), T.z)), skyLod(aEf)).rgb;
       float spot = exp((max(dot(T, L), 0.0) - 1.0) / max(a2 * 0.5, 2e-4));
-      trans = (cieloT * 1.78 + luzSol(L, 0.0) * (spot * sunT * 3.0)) * (1.0 - Fw);
+      trans = (cieloT * 1.78 + luzL * (spot * sunT * 3.0)) * (1.0 - Fw);
     }
     color = trans + aguaInfinito(reflect(-V, Nb), 0.0, EB) * Fw;
   }
@@ -3887,7 +3909,7 @@ void main(){
   // espuma se está disipando, y deja el núcleo entero. Se apaga con la distancia
   // porque un ruido en coordenadas de mundo aliasea en cuanto el téxel es grande.
   float gr = uEspumaGrano * (1.0 - smoothstep(60.0, 400.0, vDist));
-  float grano = mix(1.0, 0.55 + 0.9 * granoEspuma(vXZ + uDerivaEspuma), gr);
+  float grano = gr > 0.0 ? mix(1.0, 0.55 + 0.9 * granoEspuma(vXZ + uDerivaEspuma), gr) : 1.0;
   // Núcleo: la cabrilla activa, densa. Resto: la espuma que envejece entre los dos
   // umbrales, que solo se ve como encaje.
   // Vetas de viento: por encima de ~8 m/s la espuma se ordena en franjas paralelas
@@ -3957,23 +3979,23 @@ void main(){
   float fuerzaMar = smoothstep(8.0, 20.0, uVelViento);
   // Ni la cabrilla fresca es una lámina uniforme: grumos de burbuja de uno a dos
   // metros la vuelven desigual por dentro (solo de cerca, donde se resuelven).
-  float grumos = mix(1.0, 0.7 + 0.3 * granoEspuma(vXZ * 0.9 + uDerivaEspuma * 1.3), gEnc);
+  float grumos = gEnc > 0.0 ? mix(1.0, 0.7 + 0.3 * granoEspuma(vXZ * 0.9 + uDerivaEspuma * 1.3), gEnc) : 1.0;
   fm *= mix(0.4, 1.0, espesor) * grumos * mix(0.3, 1.0, fuerzaMar) * (1.0 - fadeFar);
   // La espuma es un difuso blanco (albedo ~0.8 sobre el color elegido): luz directa
   // del sol con su sombra de nube, más la media del cielo. Antes era 0.30+0.70·NoL
   // sin unidades, y con el sol bajo o bajo nubes salía más oscura que el agua que la
   // rodea, que refleja un cielo brillante: losas grises en vez de espuma.
-  vec3 foamShade = uFoamCol * 0.8 * (luzSol(L, 0.0) * (NoL * sunT) + cieloMedio)
+  vec3 foamShade = uFoamCol * 0.8 * (luzL * (NoL * sunT) + cieloMedio)
                  + uScatter * 0.05;
   // Textura de burbuja dentro de la espuma: sin ella una cabrilla era un recorte
   // blanco liso, como papel pegado sobre el agua.
-  foamShade *= mix(1.0, 0.78 + 0.4 * granoEspuma(vXZ * 2.3 + uDerivaEspuma), gEnc);
+  if (gEnc > 0.0) foamShade *= mix(1.0, 0.78 + 0.4 * granoEspuma(vXZ * 2.3 + uDerivaEspuma), gEnc);
   // Desde abajo la espuma es una capa que tapa la luz: gris claro, no blanca.
   if (bajo) foamShade *= 0.4;
   // Las burbujas van debajo de la espuma: primero el velo turquesa, luego el blanco.
   // Mismo tinte y luz que el agua aireada del barco (más abajo), más tenue.
   if (burbujas > 0.0 && !bajo){
-    vec3 luzB = cieloMedio + luzSol(L, 0.0) * (max(L.y, 0.0) * sunT);
+    vec3 luzB = cieloMedio + luzL * (max(L.y, 0.0) * sunT);
     vec3 tinteB = mix(uScatter * 2.4 + vec3(0.04, 0.07, 0.08), vec3(0.78, 0.9, 0.95), 0.65);
     color = mix(color, tinteB * luzB * 0.55,
                 burbujas * (0.1 + 0.12 * fresca) * mix(0.4, 1.0, fuerzaMar) * uFoamOpacity);
@@ -4000,7 +4022,7 @@ void main(){
     // azulada durante decenas de segundos, no como una sombra verdosa que se pierde
     // en cuanto el aire baja.
     float a = 1.0 - exp(-aire * 1.4 * fil);
-    vec3 luzA = cieloMedio + luzSol(L, 0.0) * (max(L.y, 0.0) * sunT);
+    vec3 luzA = cieloMedio + luzL * (max(L.y, 0.0) * sunT);
     vec3 tinte = mix(uScatter * 2.4 + vec3(0.04, 0.07, 0.08), vec3(0.78, 0.9, 0.95), 0.65);
     color = mix(color, tinte * luzA * 0.6, clamp(a, 0.0, 0.7) * (1.0 - fadeFar));
     // Espuma blanca en el frente de la mancha: la onda que empuja el objeto barre la
@@ -4042,13 +4064,14 @@ void main(){
   // de cada capa según la altura. El color de fondo del horizonte lleva la misma bruma
   // que la cúpula en esa dirección, así mar y cielo se funden sin costura.
   if (uBruma.x + uBruma.z > 0.0){
-    vec3 cb = colorBruma(normalize(vWorld - cameraPosition));
+    vec3 lsB = luzL * sombraMedia;
+    vec3 cb = colorBrumaCon(normalize(vWorld - cameraPosition), cieloMedio, lsB);
     float hc = cameraPosition.y;
     float Tw = exp(-tauBruma(hc, (vWorld.y - hc) / max(vDist, 1.0), length(vWorld - cameraPosition)));
     color = color * Tw + cb * (1.0 - Tw);
     vec3 hd = normalize(hazeDir);
     float Th = exp(-tauBruma(hc, max(hd.y, 0.0), 80000.0));
-    haze = haze * Th + colorBruma(hd) * (1.0 - Th);
+    haze = haze * Th + colorBrumaCon(hd, cieloMedio, lsB) * (1.0 - Th);
   }
   // Al llegar al alcance de la malla el agua se funde del todo con la bruma. Sin esto
   // la última fila de triángulos, vista de canto y oscurecida por el enmascaramiento,
@@ -6654,8 +6677,7 @@ void main(){
   // Lámina, agua blanca y bruma son manchas grandes: tope de 160 px (la GPU admite 255).
   gl_PointSize = aVida > 0.0 ? clamp(t, 1.0, aTipo > 0.5 && aTipo < 3.5 ? 160.0 : 24.0) : 0.0;
   vec3 sun = normalize(uSunDir);
-  vec3 cielo = 0.5 * (skySampleLod(vec3(0.0, 1.0, 0.0), uSkyLod.y).rgb
-                    + skySampleLod(normalize(vec3(1.0, 0.25, 0.0)), uSkyLod.y).rgb);
+  vec3 cielo = cieloMedioMapa();
   float adelante = pow(max(dot(normalize(position - cameraPosition), sun), 0.0), 8.0);
   vec3 sol = luzSol(sun, 0.0);
   float cob = min(t * t, 1.0);                 // cobertura de las subpíxel

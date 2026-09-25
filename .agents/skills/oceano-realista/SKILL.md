@@ -112,6 +112,16 @@ los anula al pintar sobre un render target y sin composer hacen falta.
 - `controlResolucion`: la resolución dinámica baja el render cuando el tiempo real por
   fotograma se pasa; se mide con tiempo real, no con el dt limitado.
 - El MSAA era el gasto individual mayor, por encima del bloom.
+- Perfil y banco: `arnes/perfil-pasadas.mjs` (ms por pasada) y el banco del shader del
+  agua (pinta solo el agua N veces y compara variantes del texto del shader en pares,
+  base–variante–base; ver `docs/plan-rendimiento.md`, F3). Sin pares, el reloj de la GPU
+  mueve la base ±30 % y todo parece ahorrar.
+- El agua no tiene un punto caliente: ~10 ms al 72 % en Brisa repartidos. Lo que se hizo
+  (resultado idéntico): no leer cascadas donde su peso ya es 0 (`vDist`), no calcular el
+  grano donde su mezcla es 0, `luzSol` del sol una vez (el compilador no la
+  reaprovechaba), media del cielo con `cieloMedioMapa()` y bruma con `colorBrumaCon`
+  (valores por fotograma pasados, no recalculados), rachas por vértice (`RACHA_GLSL`,
+  `vMssRacha`).
 
 ## Errores que ya cometimos (no repetir)
 

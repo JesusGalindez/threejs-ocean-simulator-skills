@@ -176,7 +176,45 @@ si no aguanta. Las pruebas de coste llevan `tope30: false`.
 Los tirones grandes se quedan en la mitad; se pierden ~2 fps de media. Un ~30 % de los
 cuadros aún tarda 37-50 ms (los de la lectura de olas pasan de 33 ms).
 
-**Siguiente:** F3 (criterio del usuario: 30 fps estables frente a ~38
+### F3 hecho en parte: shader del agua (2026-09-25, sin commit)
+
+Banco: se pinta solo el agua 12 veces esperando a la GPU, con variantes del texto del
+shader aplicadas en la misma página y medidas en pares base–variante–base (sin pares el
+reloj de la GPU movía la base ±30 % y todas las variantes parecían ahorrar).
+
+`[VERIFICADO]` Coste de cada parte (Brisa, 72 %, agua ~16 ms en esa tanda; sin sombreado
+2,5 ms): cascadas 1 y 2: 3,0 · grano: 1,7 · momentos: 1,3 · espuma desenfocada: 1,1 ·
+cielo medio: 1,1 · `luzSol` repetida: 0,9 · rachas: 0,9 · vetas: 0,8 · especular: 0,75 ·
+reproyección del cielo: 0,7 · reflejo del cielo: 0,6 · bruma (en Temporal): ~2,3.
+No hay un punto caliente: el coste está repartido.
+
+Cambios (todos con el mismo resultado salvo el último, que es interpolación):
+1. Cascadas 1 y 2 sin lecturas donde su peso ya es 0 (`vDist` ≥ 3600 / 900 m).
+2. Grano de espuma solo donde su mezcla no es 0.
+3. `luzSol(L, 0.0)` una vez por píxel (`luzL`): el compilador no la reaprovechaba.
+4. `cieloMedioMapa()`: la media del cielo con coordenadas fijas del mip superior, sin
+   reproyección; sustituye la misma expresión repetida en cinco shaders.
+5. Bruma: `colorBrumaCon` recibe la media del cielo y la luz ya calculadas.
+6. Rachas por vértice (`RACHA_GLSL`, `vMssRacha`), como un sombreado de Gouraud.
+
+Medido en pares:
+- 1-4: −0,9 ms en Brisa, −1,7 a −2,75 ms en Temporal. Imagen: Brisa y Caribe idénticas
+  (diferencia media 0,02 y 0,003 sobre 255); Temporal 0,74 de media (la media del cielo
+  sin reproyección), casi todo < 8 niveles.
+- 5: −0,8 ms en Temporal, imagen idéntica (0,0009).
+- 6: −0,5 ms. Brisa máximo 8 niveles; Calma 0,3 de media con destellos del sol algo
+  distintos, iguales a la vista. Con la cámara girando, la diferencia entre fotogramas
+  es la misma por vértice que por píxel (1,305 / 1,346): no nada.
+- Todos los preajustes, buceo y cámara cortando la superficie compilan y se ven bien.
+
+Total: el agua baja ~14 % en Brisa y ~15-20 % en Temporal.
+En fps de la app entera al 72 % (sin tope, tres pares alternados, con el Mac
+calentándose de 33 a 25 fps durante la tanda): Temporal 24,4 → 26,6 (+9 %, gana en los
+tres pares); Brisa 28,1 → 27,9, dentro del ruido (el agua es ~1/3 del fotograma y
+1,4 ms no asoma sobre ±15 %).
+
+**Siguiente:** lo que queda del agua es trabajo que sí se ve (cascadas cercanas,
+momentos, espuma). Siguiente partida: la simulación local (17-20 %). (criterio del usuario: 30 fps estables frente a ~38
 irregulares) y la GPU: escena (shader del agua, F3) y simulación local.
 
 ---

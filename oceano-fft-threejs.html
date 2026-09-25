@@ -7044,7 +7044,7 @@ const NIVELES_RES = [
   { px: 1.00, msaa: 4 }, { px: 1.00, msaa: 0 }, { px: 0.85, msaa: 0 },
   { px: 0.72, msaa: 0 }, { px: 0.60, msaa: 0 }, { px: 0.50, msaa: 0 },
 ];
-const resDin = { nivel: 0, t: 0, n: 0, espera: 3, bloqueo: 4, subidaEn: -1, reloj: 0 };
+const resDin = { nivel: 0, t: 0, n: 0, lentos: 0, malos: 0, espera: 3, bloqueo: 4, castigo: 4, subidaEn: -1, reloj: 0 };
 
 function textoRes(){
   const px = NIVELES_RES[resDin.nivel].px;
@@ -7075,21 +7075,36 @@ function controlResolucion(realMs){
     return;
   }
   resDin.t += realMs; resDin.n++;
+  if (realMs > 40) resDin.lentos++;
   if (resDin.t < 1000) return;
-  const fps = resDin.n * 1000 / resDin.t;
-  resDin.t = 0; resDin.n = 0;
+  const fps = resDin.n * 1000 / resDin.t, lentos = resDin.lentos;
+  resDin.t = 0; resDin.n = 0; resDin.lentos = 0;
   if (resDin.espera > 0){ resDin.espera--; return; }        // deja asentar el cambio
-  if (fps < P.fpsObjetivo * 0.9 && resDin.nivel < NIVELES_RES.length - 1){
-    // Una subida reciente que no aguanta: se deshace y se espera más la próxima vez.
-    if (resDin.subidaEn >= 0 && resDin.reloj - resDin.subidaEn < 6)
-      resDin.bloqueo = Math.min(resDin.bloqueo * 2, 64);
-    resDin.nivel++; resDin.espera = 1; resDin.subidaEn = -1;
+  // Como en consola: los primeros 20 s se calibra deprisa (4 s de espera para subir);
+  // después cada subida pide 20 s seguidos con margen, porque cada cambio de nivel es un
+  // salto de nitidez que se ve. Una subida que aguanta 30 s perdona el castigo; con 6 s,
+  // un nivel que solo aguantaba con olas tranquilas subía y bajaba varias veces por minuto.
+  const esperaBase = resDin.reloj < 20 ? 4 : 20;
+  resDin.castigo = Math.max(resDin.castigo, esperaBase);
+  if (resDin.subidaEn >= 0 && resDin.reloj - resDin.subidaEn >= 30){ resDin.castigo = esperaBase; resDin.subidaEn = -1; }
+  // Con el tope no se ve sobrante por encima de 30: se sube solo si el último segundo
+  // fue pegado al tope y sin ningún cuadro de más de 40 ms (sobra GPU de verdad). Con
+  // «pegado al tope» a secas subía sin margen, no aguantaba y bajaba: la resolución
+  // cambiaba cada ~5 s, con un salto de nitidez y 2 s de tirones cada vez.
+  const sobra = P.tope30 ? fps > P.fpsObjetivo * 0.95 && lentos === 0
+                         : fps > P.fpsObjetivo * 1.12;
+  // Se baja con dos segundos seguidos por debajo (uno suelto es un pico) o uno muy malo.
+  resDin.malos = fps < P.fpsObjetivo * 0.9 ? resDin.malos + 1 : 0;
+  if ((resDin.malos >= 2 || fps < P.fpsObjetivo * 0.67) && resDin.nivel < NIVELES_RES.length - 1){
+    resDin.malos = 0;
+    // Una subida que no aguanta 30 s: se deshace y la próxima espera el doble. El castigo
+    // no se reinicia al volver a subir (antes sí, y nunca pasaba de 8 s).
+    if (resDin.subidaEn >= 0) resDin.castigo = Math.min(resDin.castigo * 2, 120);
+    resDin.nivel++; resDin.espera = 1; resDin.subidaEn = -1; resDin.bloqueo = resDin.castigo;
     ajustaTamano();
-  } else if (fps > P.fpsObjetivo * (P.tope30 ? 0.95 : 1.12) && resDin.nivel > 0){
-    // Con el tope no se puede ver sobrante por encima de 30: se sube cuando se sostiene
-    // pegado al tope, y si no aguanta la subida se deshace y se espera más (bloqueo).
+  } else if (sobra && resDin.nivel > 0){
     if (--resDin.bloqueo > 0) return;
-    resDin.nivel--; resDin.espera = 1; resDin.subidaEn = resDin.reloj; resDin.bloqueo = 4;
+    resDin.nivel--; resDin.espera = 1; resDin.subidaEn = resDin.reloj; resDin.bloqueo = resDin.castigo;
     ajustaTamano();
   }
 }

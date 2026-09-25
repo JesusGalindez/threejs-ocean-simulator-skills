@@ -78,6 +78,14 @@ Detalles que rompen todo si se tocan:
   generación, disipación, umbral o choppiness.
 - **Encaje** (la espuma vieja se abre en encaje, no se desvanece en bloque) y **grano**
   de burbuja; a lo lejos se sustituye por su cobertura media (aliasea).
+  Huecos de Voronoi con radio propio por celda (`bordeHueco`) y dos deformaciones del
+  dominio (estirado con el viento y a la escala del hueco): con radios iguales salía piel
+  de leopardo (círculos del mismo tamaño en filas). Borde en distancia absoluta con
+  antialiasing por `fwidth` (`pixEnc`, fijado en main fuera de ramas): nítido de cerca y
+  sin escaleras de lejos. Película de burbujas a parches dentro de los huecos. Cobertura
+  media igualada a la anterior (±5 %) con una réplica en JS; cada escala de Voronoi
+  cuesta ~1,5 ms al 72 % en una vista cercana de Temporal (una tercera de 20 cm costaba
+  3 ms y se quitó).
 
 ## 6. Atmósfera sobre el agua
 

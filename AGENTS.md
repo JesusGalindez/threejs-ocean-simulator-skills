@@ -15,7 +15,6 @@ archivo. Se edita aquí.
 - `arnes/` — pruebas y mediciones (ver `arnes/LEEME.md`).
 - `docs/mejoras-oceano.md` — documento de diseño e historia del mar (parte es anterior al
   código actual; manda el código).
-- `tidewater/` — clon de un proyecto externo usado como referencia; no es de este repo.
 
 ## Reglas que no se rompen
 

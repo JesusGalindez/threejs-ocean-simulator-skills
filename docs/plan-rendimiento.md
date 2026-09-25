@@ -214,7 +214,25 @@ tres pares); Brisa 28,1 → 27,9, dentro del ruido (el agua es ~1/3 del fotogram
 1,4 ms no asoma sobre ±15 %).
 
 **Siguiente:** lo que queda del agua es trabajo que sí se ve (cascadas cercanas,
-momentos, espuma). Siguiente partida: la simulación local (17-20 %). (criterio del usuario: 30 fps estables frente a ~38
+momentos, espuma). Siguiente partida: la simulación local (17-20 %).
+
+### Simulación local: medida, sin cambios (2026-09-25)
+
+`[VERIFICADO]` En Safari, pasos seguidos sin sincronizar entre partes: un paso completo
+cuesta **~2,9 ms** (la corriente 0,53; cada una de las 3 FFT 0,7-0,8). Va a 30 Hz: ~3 ms
+por fotograma, ~10 % y no el 17-20 % del perfil. El perfil por pasada infla lo que tiene
+muchas pasadas cortas (cada espera añade ~0,4 ms).
+La FFT del oleaje (`sim.update` con las tres cascadas) cuesta 4,2-5,6 ms; con los
+intervalos de `INTERVALO_CASCADA`, del orden de la mitad por fotograma.
+
+- FFT en RGBA: 1,5 ms frente a 0,75 en RG. El coste son los bytes, no las pasadas:
+  juntar la FFT de altura y la de velocidad en una RGBA no ahorraría nada.
+- Half float en la simulación local: descartado (documentado en el código: la ola a
+  20 m cae de 0,164 a 0,058 m).
+- Margen que queda: FFT radix-4 (menos escrituras; afectaría a oleaje y simulación,
+  unos ~4-5 ms de FFT por fotograma en total), del orden de 1-1,5 ms. Corriente con
+  Jacobi arrancando de la presión anterior y menos iteraciones: <0,3 ms y cambia la
+  física. (criterio del usuario: 30 fps estables frente a ~38
 irregulares) y la GPU: escena (shader del agua, F3) y simulación local.
 
 ---

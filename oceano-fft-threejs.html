@@ -1186,6 +1186,18 @@ const COMMON = /* glsl */`
 const float PI = 3.141592653589793;
 const float G  = 9.81;
 vec2 cmul(vec2 a, vec2 b){ return vec2(a.x*b.x - a.y*b.y, a.x*b.y + a.y*b.x); }
+const float R_TIERRA = 6.371e6;
+// Distancia desde el nivel del mar hasta la esfera de altura h (elevación mu = seno).
+float aEsfera(float mu, float h){
+  float rh = R_TIERRA + h;
+  return -R_TIERRA * mu + sqrt(R_TIERRA * R_TIERRA * mu * mu + rh * rh - R_TIERRA * R_TIERRA);
+}
+// Dirección en la que estaba, desp metros atrás en la deriva, la nube que ahora se ve
+// en d a la altura h. La comparten el horneado (historia) y la consulta del cielo.
+vec3 reproyNube(vec3 d, vec2 desp, float h){
+  float t = aEsfera(d.y, h);
+  return normalize(vec3(d.x * t + desp.x, d.y * t, d.z * t + desp.y));
+}
 `;
 
 const QUAD_VERT = /* glsl */`
@@ -1603,15 +1615,8 @@ float fbm3(vec2 p){
    apaga con el espesor que queda encima, y el cielo del cénit como ambiente. */
 uniform float uCloudThick;
 uniform float uSemillaCielo;   // cambia en cada horneado: otro desfase de paso
-const float R_TIERRA = 6.371e6;
 const float SIGMA_NUBE = 0.006;   // extinción por metro con densidad 1 (τ≈6 en 1 km)
 const int   PASOS_NUBE = 48;
-
-// Distancia desde el nivel del mar hasta la esfera de altura h (elevación mu = seno).
-float aEsfera(float mu, float h){
-  float rh = R_TIERRA + h;
-  return -R_TIERRA * mu + sqrt(R_TIERRA * R_TIERRA * mu * mu + rh * rh - R_TIERRA * R_TIERRA);
-}
 
 /* Cobertura en planta, 0..1. La comparte el mapa de sombra del mar.
    Antes era un solo ruido con un umbral: cúmulos todos del mismo tamaño repartidos
@@ -2119,8 +2124,13 @@ const SKY_SAMPLE = /* glsl */`
 uniform sampler2D uSkyTex;
 uniform vec3 uSunDir;
 uniform vec2 uSkyLod;   // x = ancho del mapa en téxeles, y = nivel de mipmap máximo
+// Deriva de las nubes desde que se horneó el mapa que se ve (m) y altura media de la
+// capa. El mapa se rehace cada pocos segundos: sin esto las nubes avanzaban a saltos.
+uniform vec3 uReproyVista;
 const float SUN_COS = 0.999956676946448;
 vec2 skyUv(vec3 d){
+  if (d.y > 0.002 && dot(uReproyVista.xy, uReproyVista.xy) > 0.01)
+    d = reproyNube(d, uReproyVista.xy, uReproyVista.z);
   return vec2(atan(d.z, d.x) * (0.5 / PI) + 0.5, sqrt(clamp(d.y, 0.0, 1.0)));
 }
 // Nivel fijo: en la costura del equirrectangular (u = 0/1) la derivada de u salta
@@ -4217,9 +4227,7 @@ void main(){
   // capa. Sin esto la mezcla arrastraba una estela y había que mezclar deprisa (grano).
   vec2 uvH = vUv;
   if (y > 0.002 && dot(uReproy, uReproy) > 0.01){
-    float t = aEsfera(y, uCloudHeight + 0.5 * uCloudThick);
-    vec3 p = vec3(dir.xz * t + uReproy, y * t).xzy;
-    vec3 dH = normalize(p);
+    vec3 dH = reproyNube(dir, uReproy, uCloudHeight + 0.5 * uCloudThick);
     uvH = vec2(atan(dH.z, dH.x) * (0.5 / PI) + 0.5, sqrt(max(dH.y, 0.0)));
   }
   gl_FragColor = mix(textureLod(uHistCielo, uvH, 0.0), nuevo, uMezclaCielo);
@@ -4676,12 +4684,16 @@ const skyPhys = {
 
 // Lo que consultan la cúpula y el agua: la textura ya horneada.
 const skyLookup = { uSkyTex: { value: null }, uSunDir: uSunRef, uNoche: uNocheRef,
-                    uSkyLod: { value: new THREE.Vector2(1024, 8) } };
+                    uSkyLod: { value: new THREE.Vector2(1024, 8) },
+                    uReproyVista: { value: new THREE.Vector3() } };
 
 const skyBakeMat = new THREE.ShaderMaterial({
   vertexShader: QUAD_VERT, fragmentShader: SKY_BAKE_FRAG,
   uniforms: { ...skyPhys, uHistCielo: { value: null }, uMezclaCielo: { value: 1 },
-              uReproy: { value: new THREE.Vector2() } }
+              uReproy: { value: new THREE.Vector2() },
+              // Deriva propia, fija durante un ciclo de bandas: todas las bandas de un
+              // mapa salen con las nubes en el mismo sitio y la consulta lo reproyecta.
+              uCloudDrift: { value: new THREE.Vector2() } }
 });
 
 /* Mapa de sombra de nubes: 512² sobre una ventana de ±2 km alrededor de la cámara,
@@ -4735,7 +4747,10 @@ function makeSkyRT(w){
   skySig = '';                       // fuerza un horneado
   const f = (w / 1024) * (w / 1024);
   BANDAS_CIELO = Math.max(4, Math.round(16 * f));
-  PERIODO_CIELO = Math.max(0.25, 0.8 * f);
+  // Una vuelta cada 3.2 s en Media (antes 0.8): las bandas eran el 17 % de la GPU en
+  // Brisa (F0 de docs/plan-rendimiento.md). La consulta reproyecta el mapa a la deriva
+  // actual (uReproyVista), así que las nubes no avanzan a saltos aunque se rehaga menos.
+  PERIODO_CIELO = Math.max(1, 3.2 * f);
   bandaCielo = 0;
 }
 
@@ -7028,6 +7043,7 @@ let bakeTimer = 1;
    de sobra para lo que derivan. */
 let BANDAS_CIELO = 16, PERIODO_CIELO = 1.0;
 const derivaHist = new THREE.Vector2();   // deriva de las nubes al completarse la historia (skyRT)
+const derivaVista = new THREE.Vector2();  // deriva con la que se horneó el mapa que se ve
 const reconCielo = { activa: false, banda: 0, desdeCambio: 1 };
 let bandaCielo = 0, cicloCielo = 0, acumCielo = 0;
 
@@ -7881,6 +7897,8 @@ function frame(){
     skySig = sig;
     bu.uMezclaCielo.value = 1;
     bu.uHistCielo.value = null;
+    bu.uCloudDrift.value.copy(skyPhys.uCloudDrift.value);
+    derivaVista.copy(bu.uCloudDrift.value);
     blit(skyBakeMat, skyRTRapido);
     skyLookup.uSkyTex.value = skyRTRapido.texture;
     skyLookup.uSkyLod.value.set(512, 7);
@@ -7898,6 +7916,7 @@ function frame(){
       const alto = skyRT.height / BANDAS_CIELO;
       bu.uMezclaCielo.value = 1;
       bu.uHistCielo.value = null;
+      if (reconCielo.banda === 0) bu.uCloudDrift.value.copy(skyPhys.uCloudDrift.value);
       skyRTTrabajo.scissorTest = true;
       for (let i = 0; i < n; i++, reconCielo.banda++){
         skyRTTrabajo.texture.generateMipmaps = reconCielo.banda === BANDAS_CIELO - 1;
@@ -7911,7 +7930,8 @@ function frame(){
         [skyRT, skyRTTrabajo] = [skyRTTrabajo, skyRT];
         skyLookup.uSkyTex.value = skyRT.texture;
         skyLookup.uSkyLod.value.set(skyRT.width, Math.log2(skyRT.width) - 2);
-        derivaHist.copy(skyPhys.uCloudDrift.value);
+        derivaHist.copy(bu.uCloudDrift.value);
+        derivaVista.copy(derivaHist);
         reconCielo.activa = false;
         bandaCielo = 0; cicloCielo = 0; acumCielo = 0;
       }
@@ -7930,8 +7950,11 @@ function frame(){
     // La cadena de mipmaps solo hace falta cuando el mapa se completa y pasa a verse.
     skyRTTrabajo.texture.generateMipmaps = bandaCielo === BANDAS_CIELO - 1;
     bu.uHistCielo.value = skyRT.texture;
-    bu.uMezclaCielo.value = 0.1;
-    bu.uReproy.value.subVectors(skyPhys.uCloudDrift.value, derivaHist)
+    // Media exacta de las primeras vueltas (1/2, 1/3…) y luego 0.1: con vueltas más
+    // largas el grano de un mapa recién reconstruido se va en el mismo tiempo que antes.
+    bu.uMezclaCielo.value = Math.max(0.1, 1 / (cicloCielo + 2));
+    if (bandaCielo === 0) bu.uCloudDrift.value.copy(skyPhys.uCloudDrift.value);
+    bu.uReproy.value.subVectors(bu.uCloudDrift.value, derivaHist)
       .multiplyScalar(Math.max(P.nubesEscala, 0.05) / 0.0007);
     bu.uSemillaCielo.value = (bu.uSemillaCielo.value + 1) % 1000;
     skyRTTrabajo.scissor.set(0, bandaCielo * alto, skyRT.width, alto);
@@ -7943,10 +7966,15 @@ function frame(){
       bandaCielo = 0; cicloCielo++;
       [skyRT, skyRTTrabajo] = [skyRTTrabajo, skyRT];
       skyLookup.uSkyTex.value = skyRT.texture;
-      // Deriva con la que se completó el mapa que pasa a ser la historia.
-      derivaHist.copy(skyPhys.uCloudDrift.value);
+      // Deriva con la que se horneó el mapa que pasa a ser la historia.
+      derivaHist.copy(bu.uCloudDrift.value);
+      derivaVista.copy(derivaHist);
     }
   }
+  skyLookup.uReproyVista.value.set(
+    (skyPhys.uCloudDrift.value.x - derivaVista.x) * Math.max(P.nubesEscala, 0.05) / 0.0007,
+    (skyPhys.uCloudDrift.value.y - derivaVista.y) * Math.max(P.nubesEscala, 0.05) / 0.0007,
+    P.nubesAltura + 0.5 * P.nubesEspesor);
   if (cambioCielo || lejosDelCentro || (nubesVivas && bakeTimer > 1 / 12)){
     bakeTimer = 0;
     sombraUniforms.uSombraCentro.value.set(camera.position.x, camera.position.z);

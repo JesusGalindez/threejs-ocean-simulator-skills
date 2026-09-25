@@ -21,8 +21,12 @@ mismo mapa. Así el mar refleja exactamente el cielo que ves y la atmósfera car
   destello del sol cuando hay nube delante).
 - 1024 en Media, 2048 en Alta/Ultra. Un mapa rápido de 512 se muestra mientras el
   grande se reconstruye.
-- Las nubes derivan: se rehornea **una banda de filas por fotograma**
-  (`BANDAS_CIELO`); si cambia un parámetro, horneado entero de golpe (firma `skySig`).
+- Las nubes derivan: se rehornea el mapa por bandas de filas (`BANDAS_CIELO`), una
+  vuelta cada `PERIODO_CIELO` (3,2 s en Media); si cambia un parámetro, horneado entero
+  de golpe (firma `skySig`). La deriva del horneado queda fija en cada vuelta y la
+  consulta (`skyUv`) reproyecta el mapa a la deriva actual (`uReproyVista`,
+  `reproyNube`): las nubes se mueven continuas aunque el mapa se rehaga poco. Con
+  0,8 s las bandas eran el 17 % de la GPU.
 - El horneado se ancla en coordenadas de mundo (`uCieloOrigen`): al mover la cámara
   hay paralaje; relativo a la cámara, el cielo viajaba con ella.
 - Al reflejar, el nivel de mip iguala el lóbulo GGX al tamaño angular del téxel; en la

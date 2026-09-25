@@ -114,11 +114,19 @@ los anula al pintar sobre un render target y sin composer hacen falta.
 
 ## 9. Rendimiento (medido en una Intel HD 6000)
 
-- `CALIDADES`: Baja (sim local 128), Media (30 fps objetivo, resolución dinámica, cielo
-  1024), Alta, Ultra (FFT 512). Media no llega a 30 fps al 72 % en este equipo; coste
-  fijo ~26 ms.
+- `CALIDADES`: Baja (FFT 128, sim local 128, sin reflejo ni sombra de barcos), Media
+  (tope 30 fps, resolución dinámica, cielo 1024), Alta (cielo 2048, sin tope, MSAA,
+  `encajeFino`, `reflejoCompleto`), Ultra (lo de Alta con FFT 512). Documentadas en el
+  README (sección de calidad y GPU).
+- **Calidad automática** (`autoCal`, `autoCalidad`, `terminaAutoCalidad`): mide 3 s a
+  resolución completa con MSAA y sin tope (≥45 fps → prueba Alta; ≥55 en Alta → Ultra;
+  <12 → Baja) y arranca la resolución dinámica en el nivel estimado (~45 % de coste
+  fijo). `?calidad=` en la URL o el panel la fijan. Las copias de prueba del arnés la
+  apagan (`genera-prueba.mjs`).
 - `controlResolucion`: la resolución dinámica baja el render cuando el tiempo real por
-  fotograma se pasa; se mide con tiempo real, no con el dt limitado.
+  fotograma se pasa; se mide con tiempo real, no con el dt limitado. Calibra 20 s y luego
+  sube solo con 20 s de margen; cada subida fallida duplica la espera (hasta 120 s);
+  baja con dos segundos malos. Antes oscilaba cada ~5 s: cada cambio se ve.
 - El MSAA era el gasto individual mayor, por encima del bloom.
 - Perfil y banco: `arnes/perfil-pasadas.mjs` (ms por pasada) y el banco del shader del
   agua (pinta solo el agua N veces y compara variantes del texto del shader en pares,

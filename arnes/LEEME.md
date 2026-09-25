@@ -22,6 +22,7 @@ node bateria.mjs                                 # batería §5.3 completa
 ## Scripts
 
 - `genera-prueba.mjs` — genera la copia de prueba. Falla si el original ya trae ganchos.
+  Apaga la calidad automática (`autoCal.fase = -1`): las pruebas fijan su calidad.
 - `bateria.mjs`, `bateria2.mjs` — batería §5.3 (arranque, reconstrucción, extremos, Hs, swell, tecla H, preajustes, coste).
 - `valida-elfouhaily.mjs` — validación numérica del espectro en Node (§5.1).
 - `coste-base.mjs`, `caza-factor2.mjs`, `prueba-2min.mjs`, `gpudiag.mjs`, `arnes.mjs`, `arnes2.mjs`, `arnes3.mjs` — mediciones de coste y diagnóstico GPU.

@@ -1171,6 +1171,10 @@ const P = {
   // lectura de olas hace que los fotogramas alternen 19 y 33 ms (docs/plan-rendimiento.md):
   // 30 fps parejos se ven más suaves que ~38 a golpes, y el equipo se calienta menos.
   tope30: true,
+  // Extras para GPU con margen (Alta y Ultra): huecos finos del encaje de espuma y el
+  // reflejo de los barcos a resolución completa (en Media va a la mitad).
+  encajeFino: false,
+  reflejoCompleto: false,
 };
 
 /* --------------------------------------------------------------- Escena */
@@ -3512,10 +3516,17 @@ float encajeEspuma(vec2 p, float fresca){
   float a = smoothstep(-wa, wa, bordeHueco(q, 0.12, 1.0, mix(1.05, -0.15, f2)));
   float b = smoothstep(-wb, wb, bordeHueco(q * 2.6 + 5.2, 0.08, 0.75, mix(1.2, -0.3, f2)));
   float solido = a * b;
-  // Polvo de espuma en la película solo de cerca: más lejos aliasea y parpadea. (Una
-  // tercera escala de huecos de ~20 cm costaba 3 ms en Temporal y el grano ya da esa
-  // textura.)
+  // Polvo de espuma en la película y huecos finos solo de cerca: más lejos aliasean y
+  // parpadean.
   float det = 1.0 - smoothstep(25.0, 90.0, vDist);
+#ifdef ENCAJE_FINO
+  // Tercera escala de huecos (~20 cm), solo en Alta y Ultra: costaba 3 ms en una vista
+  // cercana de Temporal en una Intel HD 6000; en Media el grano ya da esa textura.
+  if (det > 0.0){
+    float wc = max(0.035, 3.15 * pixEnc);
+    solido *= mix(1.0, smoothstep(-wc, wc, bordeHueco(q * 6.3 + 1.7, 0.1, 0.45, mix(0.9, -0.3, f2))), 0.45 * det);
+  }
+#endif
   float parche = smoothstep(0.35, 0.75, ruidoEspuma(q * 0.9 + 3.1));
   float polvo = det > 0.0 ? 0.3 + 1.4 * ruidoEspuma(q * 7.0 + 1.3) : 1.0;
   float velo = mix(0.10, 0.34, fresca) * parche * mix(1.0, polvo, det);
@@ -7061,7 +7072,8 @@ function ajustaTamano(){
   for (const t of [composer.renderTarget1, composer.renderTarget2])
     if (t.samples !== n.msaa){ t.samples = n.msaa; t.dispose(); }
   rocioUniforms.uPix.value = b.y / (2 * Math.tan(camera.fov * PI / 360));
-  reflRT.setSize(Math.max(1, b.x >> 1), Math.max(1, b.y >> 1));
+  const div = P.reflejoCompleto ? 0 : 1;   // a la mitad salvo en Alta y Ultra
+  reflRT.setSize(Math.max(1, b.x >> div), Math.max(1, b.y >> div));
   waterUniforms.uReflRes.value.set(b.x, b.y);
   waterUniforms.uReflObj.value = reflRT.texture;
   textoRes();
@@ -7077,7 +7089,7 @@ function controlResolucion(realMs){
   resDin.t += realMs; resDin.n++;
   if (realMs > 40) resDin.lentos++;
   if (resDin.t < 1000) return;
-  const fps = resDin.n * 1000 / resDin.t, lentos = resDin.lentos;
+  const n = resDin.n, fps = n * 1000 / resDin.t, lentos = resDin.lentos;
   resDin.t = 0; resDin.n = 0; resDin.lentos = 0;
   if (resDin.espera > 0){ resDin.espera--; return; }        // deja asentar el cambio
   // Como en consola: los primeros 20 s se calibra deprisa (4 s de espera para subir);
@@ -7088,10 +7100,11 @@ function controlResolucion(realMs){
   resDin.castigo = Math.max(resDin.castigo, esperaBase);
   if (resDin.subidaEn >= 0 && resDin.reloj - resDin.subidaEn >= 30){ resDin.castigo = esperaBase; resDin.subidaEn = -1; }
   // Con el tope no se ve sobrante por encima de 30: se sube solo si el último segundo
-  // fue pegado al tope y sin ningún cuadro de más de 40 ms (sobra GPU de verdad). Con
+  // fue pegado al tope y como mucho un 10 % de cuadros de más de 40 ms (la lectura de olas
+  // ya deja ~5 % en Safari; con «ninguno» no subía nunca). Con
   // «pegado al tope» a secas subía sin margen, no aguantaba y bajaba: la resolución
   // cambiaba cada ~5 s, con un salto de nitidez y 2 s de tirones cada vez.
-  const sobra = P.tope30 ? fps > P.fpsObjetivo * 0.95 && lentos === 0
+  const sobra = P.tope30 ? fps > P.fpsObjetivo * 0.95 && lentos <= 0.1 * n
                          : fps > P.fpsObjetivo * 1.12;
   // Se baja con dos segundos seguidos por debajo (uno suelto es un pico) o uno muy malo.
   resDin.malos = fps < P.fpsObjetivo * 0.9 ? resDin.malos + 1 : 0;
@@ -7106,6 +7119,58 @@ function controlResolucion(realMs){
     if (--resDin.bloqueo > 0) return;
     resDin.nivel--; resDin.espera = 1; resDin.subidaEn = resDin.reloj; resDin.bloqueo = resDin.castigo;
     ajustaTamano();
+  }
+}
+
+
+/* ------------------------ Calidad automática ---------------------------
+   Al arrancar se mide la GPU y se elige la calidad, para que el mismo archivo vaya bien
+   en un portátil modesto y luzca en una GPU potente. Se mide a resolución completa con
+   MSAA y sin tope (con el tope no se ve el sobrante): tras 4 s de arranque (el cielo se
+   hornea), 3 s en Media; con 45 fps o más se prueba Alta 3 s y con 55 o más se queda en
+   Ultra. Por debajo de 12 fps, Baja. Si acaba en Media, la resolución dinámica arranca en
+   el nivel que da ~30 fps según lo medido (~45 % del coste es fijo, medido en F0; el
+   resto va con los píxeles; el MSAA es ~30 %), en vez de bajar escalón a escalón. En una Intel HD 6000
+   mide ~17 fps y elige Media al 72 %. ?calidad=Ultra (o Baja, Media, Alta) en la URL, o
+   elegirla en el panel, la fija a mano. */
+const autoCal = { fase: 0, t: 0, n: 0, f1: 0 };
+function terminaAutoCalidad(nombre, medido = true){
+  autoCal.fase = -1;
+  aplicaCalidad(nombre);
+  actions.calidad = nombre; refresh();
+  resDin.reloj = 0; resDin.castigo = 4; resDin.bloqueo = 4; resDin.subidaEn = -1; resDin.malos = 0;
+  if (medido && (nombre === 'Media' || nombre === 'Baja')){
+    const sinMsaa = autoCal.f1 * 1.4;
+    let k = 1;
+    while (k < NIVELES_RES.length - 1 &&
+           sinMsaa / (0.45 + 0.55 * NIVELES_RES[k].px ** 2) < P.fpsObjetivo) k++;
+    resDin.nivel = k; resDin.espera = 2;
+  } else resDin.nivel = 0;
+  ajustaTamano();
+  document.getElementById('hRes').textContent = (medido ? 'calidad automática: ' : 'calidad: ') + nombre;
+}
+function autoCalidad(realMs){
+  if (autoCal.fase < 0) return;
+  autoCal.t += realMs / 1000; autoCal.n++;
+  const pasa = s => { if (autoCal.t < s) return false; const fps = autoCal.n / autoCal.t; autoCal.t = 0; autoCal.n = 0; return fps; };
+  if (autoCal.fase === 0){                        // arranque: se hornea el cielo
+    if (pasa(4) === false) return;
+    P.tope30 = false; P.resolucionDinamica = false;   // controlResolucion vuelve al nivel 0
+    document.getElementById('hRes').textContent = 'midiendo la GPU…';
+    autoCal.fase = 1;
+  } else if (autoCal.fase === 1){                 // se asienta el cambio de resolución
+    if (pasa(1) !== false) autoCal.fase = 2;
+  } else if (autoCal.fase === 2){                 // 3 s en Media al 100 % con MSAA
+    const f = pasa(3); if (f === false) return;
+    autoCal.f1 = f;
+    if (f < 12) terminaAutoCalidad('Baja');
+    else if (f < 45) terminaAutoCalidad('Media');
+    else { aplicaCalidad('Alta'); P.resolucionDinamica = false; autoCal.fase = 3; }
+  } else if (autoCal.fase === 3){                 // Alta: se hornea el cielo de 2048
+    if (pasa(3) !== false) autoCal.fase = 4;
+  } else if (autoCal.fase === 4){
+    const f = pasa(3); if (f === false) return;
+    terminaAutoCalidad(f >= 55 ? 'Ultra' : f < 35 ? 'Media' : 'Alta');
   }
 }
 
@@ -7637,6 +7702,8 @@ const gRend = gui.addFolder('Rendimiento');
 gRend.add(P, 'resolucionDinamica').name('resolución dinámica');
 gRend.add(P, 'fpsObjetivo', 20, 60, 1).name('fps objetivo');
 gRend.add(P, 'simResolucion', [128, 256]).name('detalle de la interacción').onChange(v => rehaceSimLocal(+v));
+gRend.add(P, 'encajeFino').name('encaje fino de la espuma');
+gRend.add(P, 'reflejoCompleto').name('reflejo de barcos a resolución completa').onChange(() => ajustaTamano());
 gRend.close();
 
 /* ----------------------------- Ajustes previos -------------------------- */
@@ -7696,21 +7763,23 @@ const PRESETS = {
    solo fija el techo: si los fps caen, se sigue bajando la escala de píxeles. */
 const CALIDADES = {
   'Baja':  { resolucion: 128, cascadas: 2, resolucionCielo: 1024,  resolucionDinamica: true,  fpsObjetivo: 30, rayosLuz: 0, simResolucion: 128,
-             reflejoBarco: false, sombraBarco: false, tope30: true },
+             reflejoBarco: false, sombraBarco: false, tope30: true, encajeFino: false, reflejoCompleto: false },
   // Media apunta a 30 fps (antes 50): con 50 la resolución dinámica bajaba hasta el 50 %
   // en equipos modestos y la imagen salía borrosa; con 30 se queda en el 72-85 %.
   'Media': { resolucion: 256, cascadas: 3, resolucionCielo: 1024, resolucionDinamica: true,  fpsObjetivo: 30, rayosLuz: 1, simResolucion: 256,
-             reflejoBarco: true, sombraBarco: true, tope30: true },
+             reflejoBarco: true, sombraBarco: true, tope30: true, encajeFino: false, reflejoCompleto: false },
   'Alta':  { resolucion: 256, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: false, fpsObjetivo: 50, rayosLuz: 1, simResolucion: 256,
-             reflejoBarco: true, sombraBarco: true, tope30: false },
+             reflejoBarco: true, sombraBarco: true, tope30: false, encajeFino: true, reflejoCompleto: true },
   'Ultra': { resolucion: 512, cascadas: 3, resolucionCielo: 2048, resolucionDinamica: false, fpsObjetivo: 50, rayosLuz: 1, simResolucion: 256,
-             reflejoBarco: true, sombraBarco: true, tope30: false },
+             reflejoBarco: true, sombraBarco: true, tope30: false, encajeFino: true, reflejoCompleto: true },
 };
 function aplicaCalidad(nombre){
   const c = CALIDADES[nombre];
   const rehacer = c.resolucion !== P.resolucion || c.cascadas !== P.cascadas;
   const cielo = c.resolucionCielo !== P.resolucionCielo;
+  const tam = c.reflejoCompleto !== P.reflejoCompleto;
   Object.assign(P, c);
+  if (tam) ajustaTamano();
   if (rehacer) buildSim();
   if (cielo) makeSkyRT(P.resolucionCielo);
   rehaceSimLocal(P.simResolucion);
@@ -7763,7 +7832,9 @@ function refresh(){ gui.controllersRecursive().forEach(c => c.updateDisplay()); 
    duplicados apuntan a las mismas variables: refresh() los mantiene al día. */
 const gBasico = gui.addFolder('Escena');
 gBasico.add(actions, 'preajuste', Object.keys(PRESETS)).name('preajuste').onChange(v => { applyPreset(v); refresh(); });
-gBasico.add(actions, 'calidad', Object.keys(CALIDADES)).name('calidad').onChange(aplicaCalidad);
+// Elegir una calidad a mano apaga la elección automática.
+gBasico.add(actions, 'calidad', Object.keys(CALIDADES)).name('calidad')
+  .onChange(v => { autoCal.fase = -1; aplicaCalidad(v); });
 gBasico.add(P, 'tope30').name('tope 30 fps (ritmo estable)');
 gBasico.add(P, 'tipoCielo', Object.keys(TIPOS_CIELO)).name('tipo de cielo').onChange(aplicaCielo);
 gBasico.add(P, 'region', Object.keys(REGIONES)).name('región').onChange(aplicaCielo);
@@ -7894,12 +7965,13 @@ function frame(){
   const fondo = P.fondoVisible && P.profundidad <= 60;
   waterUniforms.uSub.value.set(fondo ? P.profundidad : 0,
     camera.near * 1.02, P.rayosLuz, P.buceo && camera.position.y < hCam + 4 ? 1 : 0);
-  // Las ramas de buceo y fondo se compilan solo cuando hacen falta (ver WATER_FRAG).
+  // Las ramas de buceo, fondo y encaje fino se compilan solo cuando hacen falta (ver
+  // WATER_FRAG).
   for (const m of [waterMat, skyMat]){
-    if (('BUCEO' in m.defines) !== P.buceo || ('FONDO' in m.defines) !== fondo){
+    const quiere = { BUCEO: P.buceo, FONDO: fondo, ENCAJE_FINO: m === waterMat && P.encajeFino };
+    if (Object.keys(quiere).some(k => (k in m.defines) !== quiere[k])){
       m.defines = {};
-      if (P.buceo) m.defines.BUCEO = '';
-      if (fondo) m.defines.FONDO = '';
+      for (const k in quiere) if (quiere[k]) m.defines[k] = '';
       m.needsUpdate = true;
     }
   }
@@ -8096,6 +8168,7 @@ function frame(){
   // dt va limitado a 0.08 para que la simulación no explote tras un parón, pero
   // medir fps con él haría que nunca bajara de 12.5. Se cronometra aparte.
   const real = clock.oldTime - lastTime; lastTime = clock.oldTime;
+  autoCalidad(real);
   controlResolucion(real);
   fpsAcc += real / 1000; fpsCount++;
   // El refresco va por tiempo real, no por dt limitado: si no, a tasas bajas el
@@ -8115,6 +8188,11 @@ addEventListener('resize', () => {
 });
 
 ajustaTamano();   // dimensiona también el target del reflejo de objetos
+{
+  const q = new URLSearchParams(location.search).get('calidad');
+  const fija = q && Object.keys(CALIDADES).find(k => k.toLowerCase() === q.toLowerCase());
+  if (fija) terminaAutoCalidad(fija, false);
+}
 document.getElementById('boot').remove();
 document.getElementById('hud').hidden = false;
 frame();

@@ -26,6 +26,36 @@ python3 -m http.server 8000   # y abre http://localhost:8000/
 `pilotar` y usa **W/S** o ↑/↓ para la velocidad y **A/D** o ←/→ para el timón.
 Arrastra para orbitar, rueda para acercar, **H** oculta los controles.
 
+## Calidad y GPU
+
+Al abrirse mide la GPU unos segundos (el HUD dice *midiendo la GPU…*) y elige la
+calidad sola, para que el mismo archivo vaya fluido en un portátil modesto y luzca en
+una GPU potente:
+
+| Calidad | Pensada para | Qué lleva |
+|---|---|---|
+| **Baja** | GPU integradas antiguas | oleaje FFT 128² en 2 cascadas, interacción 128², sin rayos de luz, sin reflejo ni sombra de barcos |
+| **Media** | portátiles con gráfica integrada | oleaje 256² en 3 cascadas, cielo 1024, reflejo de barcos a media resolución |
+| **Alta** | GPU dedicadas | cielo 2048, MSAA a resolución completa, encaje fino de la espuma, reflejo de barcos a resolución completa |
+| **Ultra** | GPU potentes | lo de Alta con oleaje 512² (olas más finas de cerca) |
+
+Baja y Media van con **tope de 30 fps** (ritmo estable) y **resolución dinámica**: el
+render baja de resolución (100 % → 50 %) para sostener 30 fps; calibra los primeros
+20 s y después cambia muy poco. Alta y Ultra pintan a resolución completa y sin tope.
+
+- **Forzar una calidad:** `oceano-fft-threejs.html?calidad=Ultra` (o `Baja`, `Media`,
+  `Alta`), o elegirla en el panel *Escena*; así se apaga la elección automática.
+- **Ajuste fino:** en *controles avanzados → Rendimiento* están la resolución dinámica,
+  los fps objetivo, el detalle de la interacción, el encaje fino y el reflejo a
+  resolución completa. En *Escena* está el tope de 30 fps; en *Flotación y estela*,
+  quitar el reflejo o la sombra de los barcos.
+
+Medido en una Intel HD 6000 (MacBook Air 2015, Safari): elige Media y va a 30 fps
+estables al 50-85 % de resolución según el mar. Los umbrales de Alta y Ultra (45 y 55
+fps a resolución completa con MSAA) no se han probado en una GPU potente: si en tu
+equipo elige mal, fuerza la calidad por la URL y abre un issue con los fps que ves.
+El detalle de lo medido está en [`docs/plan-rendimiento.md`](docs/plan-rendimiento.md).
+
 ## Qué tiene
 
 | | |

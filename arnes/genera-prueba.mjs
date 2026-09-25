@@ -20,6 +20,8 @@ const veces = src.split(ANCLA).length - 1;
 if (veces !== 1) { console.error(`FALLO: ancla aparece ${veces} veces, se esperaba 1`); process.exit(1); }
 
 const GANCHOS = `/* ===== GANCHOS DE PRUEBA (solo en copia generada, §5.2) ===== */
+// Las pruebas fijan su calidad: sin esto la calidad automática la cambiaba a los ~8 s.
+if (typeof autoCal !== 'undefined') autoCal.fase = -1;
 window.__errores = [];
 addEventListener('error', e => window.__errores.push('error: ' + e.message));
 addEventListener('unhandledrejection', e => window.__errores.push('rechazo: ' + (e.reason && e.reason.message || e.reason)));

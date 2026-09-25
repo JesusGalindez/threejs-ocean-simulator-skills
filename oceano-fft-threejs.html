@@ -6503,7 +6503,7 @@ const muestreo = {
                     uDisp0: waterUniforms.uDisp0, uDisp1: waterUniforms.uDisp1, uDisp2: waterUniforms.uDisp2,
                     uWeights: waterUniforms.uWeights,
                     uPuntos: { value: Array.from({ length: 16 }, () => new THREE.Vector2()) } } }),
-  pbo: null, fence: null, datos: new Float32Array(64),
+  pbo: null, fence: null, pedido: false, datos: new Float32Array(64),
   hCpu: [0, 0],  // altura de la CPU en los centros de barco y boya al pedir la lectura
   // Retraso de la lectura (s): de pedirla a recibirla, y cada cuánto llega una nueva. El
   // barco usa cada lectura hasta la siguiente, así que su edad media es la suma del
@@ -6580,8 +6580,20 @@ function muestreaOlasLocales(){
   glc.readPixels(0, 0, 16, 1, glc.RGBA, glc.FLOAT, 0);
   glc.bindBuffer(glc.PIXEL_PACK_BUFFER, null);
   renderer.setRenderTarget(null);
-  muestreo.fence = glc.fenceSync(glc.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  // El fence se crea al empezar el fotograma siguiente (ver creaFenceMuestreo).
+  muestreo.pedido = true;
   muestreo.tPide = performance.now() / 1000;
+}
+
+/* En Safari fenceSync espera a que se procese todo lo encolado antes: creado aquí, a
+   mitad del fotograma, costaba 14 ms de media y hasta 100 ms (F-2 de
+   docs/plan-rendimiento.md). Al empezar el fotograma la cola está vacía y sale gratis;
+   el fence cubre igual la lectura, que ya se encoló. */
+function creaFenceMuestreo(){
+  if (!muestreo.pedido) return;
+  muestreo.pedido = false;
+  const glc = renderer.getContext();
+  muestreo.fence = glc.fenceSync(glc.SYNC_GPU_COMMANDS_COMPLETE, 0);
 }
 
 /* ------------------------- Salpicaduras y rociones -------------------------
@@ -7706,6 +7718,7 @@ const elHs = document.getElementById('hHs');
 function frame(){
   requestAnimationFrame(frame);
   const dt = Math.min(clock.getDelta(), 0.08);
+  creaFenceMuestreo();
 
   adaptacion.actual += (objetivoAdaptacion() - adaptacion.actual) * Math.min(1, dt * 0.5);
   syncUniforms();

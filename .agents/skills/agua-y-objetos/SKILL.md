@@ -53,7 +53,8 @@ calado que crece al hundirse cierra un bucle y realimenta la arfada.
 ## 3. Flotación con inercia
 
 - Altura del agua en 5 puntos (centro, proa, popa, costados) = oleaje en CPU + onda
-  local leída de la GPU (PBO + fence, sin bloquear) + corrección de altura visible.
+  local leída de la GPU (PBO + fence, sin bloquear; en Safari el fence se crea al
+  empezar el fotograma siguiente: a mitad bloqueaba ~14 ms) + corrección de altura visible.
 - **Adelanto por latencia**: la lectura llega ~155 ms tarde; se pide donde estará el
   barco (velocidad × retraso medido). Sin eso, a 30 kn, 2.4 m de desfase.
 - **Osciladores amortiguados** por grado de libertad (`dinamicaBarco`):

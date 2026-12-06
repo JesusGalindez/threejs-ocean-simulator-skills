@@ -94,7 +94,9 @@ Otras capas:
 
 - Dos muestras hacia el sol (180 y 600 m); la primera con la erosión 3D (si no, sombra
   propia rayada en vertical).
-- Fase de Henyey-Greenstein doble: el borde plateado sale solo.
+- Fase de Henyey-Greenstein de tres lóbulos (adelante, atrás y aureola estrecha `g=0.95`
+  para el borde plateado) + iridiscencia sutil por difracción en bordes delgados cerca
+  del sol (3°–24°).
 - Dispersión múltiple hacia delante (Wrenninge): segunda octava con extinción reducida;
   sin ella las nubes eran grises por dentro.
 - Efecto polvo (bordes finos de cara al sol más oscuros): da el relieve.

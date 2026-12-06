@@ -8,9 +8,10 @@ description: Cómo se hace el mar realista de oceano-fft-threejs.html - oleaje e
 Referencia viva: `oceano-fft-threejs.html`, un solo HTML para CodePen (three 0.160 por
 importmap, WebGL2 con render targets flotantes). Documento de diseño con historia y
 verificaciones: `docs/mejoras-oceano.md` (parte de su texto es anterior a lo que hay ahora;
-manda el código). Busca por nombre: `H0_FRAG`, `SPECTRUM_FRAG`, `BUTTERFLY_FRAG`,
-`ASSEMBLE_FRAG`, `DERIV_FRAG`, `WATER_VERT`, `WATER_FRAG`, `MALLA`, `JERLOV`,
-`estimateHs`, `nucleoElfouhaily`, `CALIDADES`, `PRESETS`, `controlResolucion`.
+manda el código). Busca por nombre: `H0_FRAG`, `SPECTRUM_FRAG`, `FFT_STOCKHAM_FRAG`,
+`ASSEMBLE_FRAG`, `DERIV_MRT_FRAG`, `WATER_VERT`, `WATER_FRAG`, `MALLA`, `JERLOV`,
+`estimateHs`, `nucleoElfouhaily`, `CALIDADES`, `PRESETS`, `controlResolucion`,
+`creaBloomDual`, `SALIDA_SHADER`, `horneaCausticas`.
 
 ## 1. El oleaje: IFFT espectral, no Gerstner
 
@@ -19,13 +20,18 @@ h(x,t) = Σ_k ĥ(k,t) e^{ik·x}              ĥ(k,t) = ĥ0(k)e^{iωt} + ĥ0*(−
 ω(k)   = √(g|k| tanh(|k|D))              D(x,t) = Σ −i(k/|k|) ĥ(k,t) e^{ik·x}
 ```
 
-Cinco pasadas por cascada, todas en GPU sobre un quad:
+Cinco pasos por cascada, todos en GPU sobre un quad:
 1. `H0_FRAG` — ĥ0(k) y conj(ĥ0(−k)) con gaussianas Box-Muller sobre hash.
 2. `SPECTRUM_FRAG` — evolución y empaquetado: dos campos reales hermíticos en una sola
    IFFT compleja (ĥ + i·D̂x, y D̂z).
-3. `BUTTERFLY_FRAG` — 2·log2(N) pasadas Cooley-Tukey con tabla de twiddles en textura.
-4. `ASSEMBLE_FRAG` — permutación (−1)^(x+y), choppiness, divide `GAIN`.
-5. `DERIV_FRAG` — pendientes, jacobiano J y espuma acumulada (ping-pong).
+3. `FFT_STOCKHAM_FRAG` — **IFFT Stockham auto-sort radix-4** (+ etapa inicial radix-2 si
+   `log2(N)` es impar): 8 pasadas en vez de 16 para `N = 256`, sin textura de mariposas
+   ni bit-reversal (compartida con `simLocal` en versión 1-complejo `FFT_STOCKHAM_RG_FRAG`).
+4. `ASSEMBLE_FRAG` — permutación (−1)^(x+y), choppiness, divide `GAIN`, escribiendo por
+   ping-pong sobre `c.disp` / `c.dispPrev` (sin pasada de copia).
+5. `DERIV_MRT_FRAG` — **una sola pasada MRT** (`WebGLMultipleRenderTargets`, `count: 2`)
+   que escribe simultáneamente normales/espuma/J (`texture[0]`) y momentos LEAN + espuma²
+   (`texture[1]`) compartiendo las 4 lecturas de `uDisp`.
 
 **Tres cascadas** (parches de 1200, 180 y 30 m) que se reparten el espectro en bandas
 **sin solaparse**: eso borra el patrón repetido de un parche. No las solapes.
@@ -51,11 +57,16 @@ Detalles que rompen todo si se tocan:
 - **Malla proyectada** (`MALLA`: 400×200 = 80 000 vértices): rejilla regular en
   pantalla lanzada contra el plano del mar; los vértices están donde hay píxeles. El
   nivel de mip del desplazamiento iguala la celda de la malla al téxel.
-- **Rugosidad por varianza de pendiente** (texturas de momentos `uMom*`, filtrado tipo
-  LEAN: α'² = α² + 2σ² por eje). Arregla a la vez el centelleo lejano y el reflejo de
-  espejo perfecto del horizonte. La rugosidad "por distancia" era un apaño sin física.
+- **BRDF GGX anisotrópico LEAN real** (texturas de momentos `uMom*` con la matriz de
+  covarianza 2×2 completa `<sx²>, <sz²>, <sx·sz>` + anisotropía sub-malla de Cox & Munk
+  58 % a favor del viento / 42 % transversal). Conserva la direccionalidad real del
+  camino solar y arregla a la vez el centelleo lejano y el reflejo de espejo perfecto del
+  horizonte.
 - **Fresnel exacto** aire→agua (dieléctrico sin polarizar, n = 1.333), no Schlick.
-- **Enmascaramiento de Smith** sobre el término de entorno.
+- **Enmascaramiento de Smith + dispersión múltiple de microfacetas** (Turquin/Kulla-Conty):
+  recupera el segundo rebote de luz difusa en laderas rugosas en vez de oscurecerlas.
+- **SSS físico en crestas**: translucidez modulada por altura, plegado (`1 − J`) y
+  transmisión espectral de Jerlov.
 - Reflejo del cielo del mapa horneado (ver skill `cielo-y-nubes`) con mip según el
   lóbulo GGX. El sol va aparte como destello con su transmitancia (nube delante = sin
   destello).
@@ -99,18 +110,29 @@ Detalles que rompen todo si se tocan:
 
 ## 7. Bajo el agua
 
-Decisión por píxel con el plano cercano (menisco de ~2 px al cruzar la superficie);
-ventana de Snell (48.6°) con reflexión total fuera; cáusticas por el laplaciano de las
-pendientes con mip que crece con la profundidad (el sol mide 0.53°); rayos de luz
-integrados en 10 pasos con desfase fijo (uno aleatorio salía granulado).
+Decisión por píxel con el plano cercano (menisco de ~2 px al cruzar la superficie,
+usando `uDisp0` y `uDisp1` para respetar el límite de 16 samplers de fragmento en WebGL2);
+ventana de Snell (48.6°) con reflexión total fuera y dispersión cromática física en el
+borde crítico (`nR=1.330, nG=1.333, nB=1.338`); **cáusticas fotónicas RGB** horneadas en
+GPU (`causticasRT` 512² HalfFloat tileable: malla periódica de 128² quads en `[-0.14, 1.14]`
+proyectada con `dFdx/dFdy` del cociente de áreas en 3 pasadas aditivas con distinto IOR,
+solo activa cuando hay fondo visible o buceo y con fallback al laplaciano en calidad Baja);
+rayos de luz integrados en 12 pasos con desfase fijo (`0.5`, sin ruido para evitar
+tramado) leyendo la red fotónica; partículas submarinas (`particulasSub`) envueltas en
+volumen toroidal alrededor de la cámara e iluminadas por las cáusticas y Beer-Lambert.
 
 ## 8. Post-proceso y HDR
 
-Escena en HDR lineal sobre render target HalfFloat con MSAA 4; `UnrealBloomPass` con el
-umbral dividido por la exposición (el cielo lineal llega a 11: con umbral lineal
-florecía entero); ACES una sola vez en `OutputPass`. **No quites**
-`#include <tonemapping_fragment>` ni `<colorspace_fragment>` de los materiales: three
-los anula al pintar sobre un render target y sin composer hacen falta.
+Escena en HDR lineal sobre render target HalfFloat con MSAA 4; **bloom piramidal
+Dual-Kawase** (`creaBloomDual`, 4 bajadas de 13 muestras con promedio ponderado de **Karis**
+en la primera para eliminar *fireflies* especulares + 3 subidas tent 3×3, sustituyendo
+`UnrealBloomPass` de 12 pasadas); pasada final propia (`salidaPass` / `SALIDA_SHADER`,
+sustituye a `OutputPass` e integra el bloom sin pase extra) con curva tonal seleccionable
+**AgX** (por defecto, desatura los brillos intensos hacia blanco sin virar a amarillo) o
+**ACES**, *veiling glare* sutil de lente, aberración cromática radial (reforzada bajo el
+agua), viñeta suave y micro-grano fílmico anti-banding. **No quites**
+`#include <tonemapping_fragment>` ni `<colorspace_fragment>` de los materiales: three los
+anula al pintar sobre un render target y sin composer hacen falta.
 
 ## 9. Rendimiento (medido en una Intel HD 6000)
 
@@ -134,10 +156,11 @@ los anula al pintar sobre un render target y sin composer hacen falta.
   mueve la base ±30 % y todo parece ahorrar.
 - El agua no tiene un punto caliente: ~10 ms al 72 % en Brisa repartidos. Lo que se hizo
   (resultado idéntico): no leer cascadas donde su peso ya es 0 (`vDist`), no calcular el
-  grano donde su mezcla es 0, `luzSol` del sol una vez (el compilador no la
-  reaprovechaba), media del cielo con `cieloMedioMapa()` y bruma con `colorBrumaCon`
-  (valores por fotograma pasados, no recalculados), rachas por vértice (`RACHA_GLSL`,
-  `vMssRacha`).
+  grano ni vetas de Langmuir donde no hay espuma ni estela, no leer los 4 vecinos de
+  `gradAire` cuando `aire ≤ 0.015`, medias globales del mip 1×1 (`vMedEsp`, `vMedEsp2`)
+  leídas en `WATER_VERT` (ahorra 6 `textureLod` por píxel), `luzSol` del sol una vez,
+  media del cielo con `cieloMedioMapa()` y bruma con `colorBrumaCon`, rachas por vértice
+  (`RACHA_GLSL`, `vMssRacha`).
 
 ## Errores que ya cometimos (no repetir)
 

@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Océano FFT — Cloud Gaming en GPU</title>
+<style>
+  :root {
+    --bg: #04090e;
+    --panel: rgba(8, 16, 24, 0.86);
+    --line: rgba(255, 255, 255, 0.12);
+    --ink: #eaf2f8;
+    --dim: #8ea4b5;
+    --ok: #46e0a0;
+    --warn: #ffb84d;
+    --err: #ff6b6b;
+    --acc: #38bdf8;
+  }
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink);
+    font: 400 12px/1.4 ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  #barra {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    padding: 7px 10px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    transition: transform 0.2s ease;
+  }
+  #barra.oculta { transform: translateY(-100%); }
+  #btnMostrarBarra {
+    position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 19;
+    display: none; padding: 4px 12px; border-radius: 999px;
+    background: var(--panel); color: var(--ink); border: 1px solid var(--line);
+    cursor: pointer; font-size: 11px;
+  }
+  #barra.oculta + #btnMostrarBarra { display: block; }
+
+  .grupo { display: flex; align-items: center; gap: 4px; }
+  .sep { width: 1px; height: 18px; background: var(--line); margin: 0 3px; }
+  .punto {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--warn);
+    display: inline-block; flex-shrink: 0;
+  }
+  .punto.ok { background: var(--ok); box-shadow: 0 0 8px rgba(70,224,160,.6); }
+  .punto.err { background: var(--err); }
+  .badge {
+    padding: 2px 7px; border-radius: 6px; background: rgba(255,255,255,0.06);
+    border: 1px solid var(--line); color: var(--dim);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .badge b { color: var(--ink); font-weight: 600; }
+  .badge.aviso { border-color: rgba(255,184,77,.45); color: var(--warn); }
+
+  button, select {
+    appearance: none; -webkit-appearance: none;
+    background: rgba(255,255,255,0.07); color: var(--ink);
+    border: 1px solid var(--line); border-radius: 6px;
+    padding: 4px 8px; font: inherit; cursor: pointer;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  button:hover, select:hover { background: rgba(255,255,255,0.14); border-color: rgba(255,255,255,0.24); }
+  button.activo { background: rgba(56,189,248,0.22); border-color: var(--acc); color: #fff; }
+  select { padding-right: 18px; }
+
+  #escenario {
+    position: fixed; inset: 0;
+    display: grid; place-items: center;
+    background: #020508;
+    cursor: grab;
+  }
+  #escenario:active { cursor: grabbing; }
+  #lienzo, #videoRTC {
+    max-width: 100vw; max-height: 100vh;
+    width: auto; height: auto;
+    display: block; outline: none;
+    background: #000;
+  }
+  #videoRTC { display: none; }
+
+  #estadoCentro {
+    position: fixed; inset: 0; z-index: 15;
+    display: grid; place-items: center; pointer-events: none;
+    background: rgba(4, 9, 14, 0.72);
+    transition: opacity 0.25s;
+  }
+  #estadoCentro.oculto { opacity: 0; visibility: hidden; }
+  #tarjetaEstado {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 18px 24px; max-width: 420px; text-align: center;
+    backdrop-filter: blur(16px);
+  }
+  #tarjetaEstado h2 { margin: 0 0 6px; font-size: 15px; }
+  #tarjetaEstado p { margin: 0; color: var(--dim); }
+
+  #toast {
+    position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 25;
+    background: rgba(12, 22, 32, 0.92); border: 1px solid var(--line);
+    padding: 6px 14px; border-radius: 8px; font-size: 12px;
+    opacity: 0; pointer-events: none; transition: opacity 0.2s;
+  }
+  #toast.visible { opacity: 1; }
+</style>
+</head>
+<body>
+
+<div id="barra">
+  <div class="grupo">
+    <span class="punto" id="dotEstado"></span>
+    <span class="badge" id="bGpu">Conectando…</span>
+    <span class="badge">Sim: <b id="bFps">—</b></span>
+    <span class="badge">Stream: <b id="bStream">—</b></span>
+    <span class="badge">Ping: <b id="bPing">—</b></span>
+  </div>
+  <div class="sep"></div>
+  <div class="grupo">
+    <button data-pre="Brisa de tarde">Brisa</button>
+    <button data-pre="Caribe">Caribe</button>
+    <button data-pre="Atardecer">Atardecer</button>
+    <button data-pre="Temporal">Temporal</button>
+    <button data-pre="Noche de luna">Noche</button>
+  </div>
+  <div class="sep"></div>
+  <div class="grupo">
+    <button id="btnBuceo" title="Bajar bajo el agua">Sumergirse</button>
+    <button id="btnSuperficie" title="Volver a la superficie">Superficie</button>
+    <button id="btnPilotar" title="Yate D50 + W/A/S/D">Pilotar yate</button>
+    <button id="btnGui" title="Mostrar u ocultar panel interno (H)">Panel H</button>
+  </div>
+  <div class="sep"></div>
+  <div class="grupo">
+    <select id="selCalidad" title="Calidad gráfica en la GPU">
+      <option value="Ultra">Ultra</option>
+      <option value="Alta">Alta</option>
+      <option value="Media">Media</option>
+      <option value="Baja">Baja</option>
+    </select>
+    <select id="selRes" title="Resolución del streaming">
+      <option value="1280x720">720p</option>
+      <option value="1600x900">900p</option>
+      <option value="1920x1080">1080p</option>
+    </select>
+    <select id="selModo" title="Modo de transmisión de vídeo">
+      <option value="cdp">Pantalla + GUI</option>
+      <option value="webrtc">WebRTC 60 fps</option>
+    </select>
+    <button id="btnFull" title="Pantalla completa">⛶</button>
+    <button id="btnOcultar" title="Ocultar barra superior">▲</button>
+  </div>
+</div>
+<button id="btnMostrarBarra">▼ Mostrar barra Cloud GPU</button>
+
+<div id="escenario" tabindex="0">
+  <canvas id="lienzo" width="1280" height="720"></canvas>
+  <video id="videoRTC" autoplay playsinline muted></video>
+</div>
+
+<div id="estadoCentro">
+  <div id="tarjetaEstado">
+    <h2 id="titEstado">Conectando con la GPU remota…</h2>
+    <p id="msgEstado">Esperando primer fotograma del simulador de océano.</p>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script>
+const lienzo = document.getElementById('lienzo');
+const ctx = lienzo.getContext('2d', { alpha: false });
+const videoRTC = document.getElementById('videoRTC');
+const escenario = document.getElementById('escenario');
+const barra = document.getElementById('barra');
+const estadoCentro = document.getElementById('estadoCentro');
+const dotEstado = document.getElementById('dotEstado');
+const bGpu = document.getElementById('bGpu');
+const bFps = document.getElementById('bFps');
+const bStream = document.getElementById('bStream');
+const bPing = document.getElementById('bPing');
+const selCalidad = document.getElementById('selCalidad');
+const selRes = document.getElementById('selRes');
+const selModo = document.getElementById('selModo');
+const btnPilotar = document.getElementById('btnPilotar');
+const toast = document.getElementById('toast');
+
+let ws = null;
+let pc = null;
+let modoActual = 'cdp';
+let primerFrame = false;
+let pintando = false;
+let colaBlob = null;
+let rtcTimer = null;
+let toastTimer = null;
+let framesLocales = 0;
+let tsFps = performance.now();
+
+function avisa(texto) {
+  toast.textContent = texto;
+  toast.classList.add('visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('visible'), 3200);
+}
+
+function elementoActivo() {
+  return modoActual === 'webrtc' ? videoRTC : lienzo;
+}
+
+function coordNorm(ev) {
+  const el = elementoActivo();
+  const r = el.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  const x = (ev.clientX - r.left) / r.width;
+  const y = (ev.clientY - r.top) / r.height;
+  return { x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)) };
+}
+
+function enviar(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+}
+
+async function dibujaBlob(blob) {
+  if (pintando) { colaBlob = blob; return; }
+  pintando = true;
+  try {
+    const bmp = await createImageBitmap(blob);
+    if (lienzo.width !== bmp.width || lienzo.height !== bmp.height) {
+      lienzo.width = bmp.width;
+      lienzo.height = bmp.height;
+    }
+    ctx.drawImage(bmp, 0, 0);
+    bmp.close();
+    if (!primerFrame) {
+      primerFrame = true;
+      estadoCentro.classList.add('oculto');
+    }
+    framesLocales++;
+    const ahora = performance.now();
+    if (ahora - tsFps >= 1000) {
+      bStream.textContent = Math.round(framesLocales * 1000 / (ahora - tsFps)) + ' fps';
+      framesLocales = 0;
+      tsFps = ahora;
+    }
+  } catch (_) {}
+  pintando = false;
+  if (colaBlob) {
+    const sig = colaBlob;
+    colaBlob = null;
+    dibujaBlob(sig);
+  }
+}
+
+function cerrarRTC() {
+  clearTimeout(rtcTimer);
+  if (pc) { try { pc.close(); } catch (_) {} pc = null; }
+  videoRTC.srcObject = null;
+  videoRTC.style.display = 'none';
+  lienzo.style.display = 'block';
+}
+
+async function manejarOfertaRTC(oferta) {
+  cerrarRTC();
+  pc = new RTCPeerConnection({
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+    ],
+  });
+  pc.onicecandidate = (ev) => {
+    if (ev.candidate) enviar({ tipo: 'rtc_ice', candidato: ev.candidate.toJSON() });
+  };
+  pc.ontrack = (ev) => {
+    videoRTC.srcObject = ev.streams[0];
+    videoRTC.style.display = 'block';
+    lienzo.style.display = 'none';
+    primerFrame = true;
+    estadoCentro.classList.add('oculto');
+    bStream.textContent = 'WebRTC';
+    avisa('WebRTC 60 fps conectado (usa la barra superior o cambia a Pantalla + GUI para el panel interno)');
+  };
+  pc.oniceconnectionstatechange = () => {
+    if (!pc) return;
+    if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+      clearTimeout(rtcTimer);
+    } else if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
+      volverACdp('WebRTC bloqueado por red/NAT: volviendo a Pantalla + GUI');
+    }
+  };
+  await pc.setRemoteDescription(new RTCSessionDescription(oferta));
+  const resp = await pc.createAnswer();
+  await pc.setLocalDescription(resp);
+  enviar({ tipo: 'rtc_respuesta', respuesta: { sdp: pc.localDescription.sdp, type: pc.localDescription.type } });
+
+  rtcTimer = setTimeout(() => {
+    if (modoActual === 'webrtc' && (!pc || (pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed'))) {
+      volverACdp('WebRTC tardó demasiado (NAT de Colab): volviendo a Pantalla + GUI');
+    }
+  }, 6500);
+}
+
+function volverACdp(motivo) {
+  cerrarRTC();
+  modoActual = 'cdp';
+  selModo.value = 'cdp';
+  enviar({ tipo: 'modo', modo: 'cdp' });
+  if (motivo) avisa(motivo);
+}
+
+function conectar() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.host}/ws`);
+  ws.binaryType = 'blob';
+
+  ws.onopen = () => {
+    dotEstado.className = 'punto ok';
+    document.getElementById('titEstado').textContent = 'Conectado a la GPU';
+    document.getElementById('msgEstado').textContent = 'Recibiendo vídeo en tiempo real…';
+  };
+
+  ws.onmessage = async (ev) => {
+    if (ev.data instanceof Blob) {
+      if (modoActual === 'cdp') dibujaBlob(ev.data);
+      return;
+    }
+    let m;
+    try { m = JSON.parse(ev.data); } catch (_) { return; }
+    if (m.tipo === 'estado' && m.datos) {
+      const d = m.datos;
+      const gpuCorta = (d.renderer || 'GPU').replace(/^ANGLE \((.*)\)$/, '$1').slice(0, 42);
+      bGpu.textContent = gpuCorta;
+      bGpu.classList.toggle('aviso', !!d.software);
+      bFps.textContent = d.fps || '—';
+      if (d.calidad && selCalidad.value !== d.calidad) selCalidad.value = d.calidad;
+      if (d.ancho && d.alto) {
+        const res = `${d.ancho}x${d.alto}`;
+        if ([...selRes.options].some(o => o.value === res)) selRes.value = res;
+      }
+      btnPilotar.classList.toggle('activo', !!d.pilotar);
+      document.querySelectorAll('button[data-pre]').forEach(b => {
+        b.classList.toggle('activo', b.dataset.pre === d.preajuste);
+      });
+    } else if (m.tipo === 'pong') {
+      bPing.textContent = Math.round(performance.now() - m.t) + ' ms';
+    } else if (m.tipo === 'rtc_oferta') {
+      manejarOfertaRTC(m.oferta);
+    } else if (m.tipo === 'rtc_ice' && pc && m.candidato) {
+      try { await pc.addIceCandidate(new RTCIceCandidate(m.candidato)); } catch (_) {}
+    } else if (m.tipo === 'error') {
+      volverACdp(m.mensaje);
+    }
+  };
+
+  ws.onclose = () => {
+    dotEstado.className = 'punto err';
+    bGpu.textContent = 'Reconectando…';
+    cerrarRTC();
+    setTimeout(conectar, 2000);
+  };
+}
+
+// Ping periódico
+setInterval(() => {
+  if (ws && ws.readyState === WebSocket.OPEN) enviar({ tipo: 'ping', t: performance.now() });
+}, 2000);
+
+// Entrada de ratón (throttling de move a ~60 Hz)
+let ultimoMove = 0;
+let botonesActivos = 0;
+escenario.addEventListener('contextmenu', e => e.preventDefault());
+escenario.addEventListener('pointerdown', (ev) => {
+  escenario.focus();
+  const c = coordNorm(ev);
+  if (!c) return;
+  botonesActivos = ev.buttons;
+  enviar({ tipo: 'raton', accion: 'down', x: c.x, y: c.y, boton: ev.button, botones: ev.buttons });
+});
+window.addEventListener('pointerup', (ev) => {
+  if (!botonesActivos && ev.target !== lienzo && ev.target !== videoRTC) return;
+  const c = coordNorm(ev);
+  botonesActivos = ev.buttons;
+  if (!c) return;
+  enviar({ tipo: 'raton', accion: 'up', x: c.x, y: c.y, boton: ev.button, botones: ev.buttons });
+});
+escenario.addEventListener('pointermove', (ev) => {
+  const ahora = performance.now();
+  if (ahora - ultimoMove < 15) return;
+  ultimoMove = ahora;
+  const c = coordNorm(ev);
+  if (!c) return;
+  enviar({ tipo: 'raton', accion: 'move', x: c.x, y: c.y, boton: 0, botones: ev.buttons });
+});
+escenario.addEventListener('wheel', (ev) => {
+  ev.preventDefault();
+  const c = coordNorm(ev);
+  if (!c) return;
+  enviar({ tipo: 'rueda', x: c.x, y: c.y, dx: ev.deltaX, dy: ev.deltaY });
+}, { passive: false });
+
+// Entrada de teclado (W/A/S/D, flechas, H, etc.)
+window.addEventListener('keydown', (ev) => {
+  if (ev.target && (ev.target.tagName === 'SELECT' || ev.target.tagName === 'INPUT')) return;
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(ev.code)) ev.preventDefault();
+  enviar({ tipo: 'tecla', accion: 'down', key: ev.key, code: ev.code, keyCode: ev.keyCode });
+});
+window.addEventListener('keyup', (ev) => {
+  if (ev.target && (ev.target.tagName === 'SELECT' || ev.target.tagName === 'INPUT')) return;
+  enviar({ tipo: 'tecla', accion: 'up', key: ev.key, code: ev.code, keyCode: ev.keyCode });
+});
+
+// Controles de la barra superior
+document.querySelectorAll('button[data-pre]').forEach(btn => {
+  btn.addEventListener('click', () => enviar({ tipo: 'accion', nombre: 'preajuste', valor: btn.dataset.pre }));
+});
+document.getElementById('btnBuceo').addEventListener('click', () => enviar({ tipo: 'accion', nombre: 'sumergirse' }));
+document.getElementById('btnSuperficie').addEventListener('click', () => enviar({ tipo: 'accion', nombre: 'superficie' }));
+btnPilotar.addEventListener('click', () => {
+  enviar({ tipo: 'accion', nombre: 'pilotar' });
+  avisa('Pilotar yate: W/S o ↑/↓ velocidad · A/D o ←/→ timón');
+});
+document.getElementById('btnGui').addEventListener('click', () => enviar({ tipo: 'accion', nombre: 'gui' }));
+selCalidad.addEventListener('change', () => enviar({ tipo: 'accion', nombre: 'calidad', valor: selCalidad.value }));
+selRes.addEventListener('change', () => enviar({ tipo: 'accion', nombre: 'resolucion', valor: selRes.value }));
+selModo.addEventListener('change', () => {
+  modoActual = selModo.value;
+  if (modoActual === 'webrtc') {
+    avisa('Iniciando WebRTC 60 fps…');
+    enviar({ tipo: 'modo', modo: 'webrtc' });
+  } else {
+    volverACdp('Modo Pantalla + GUI activo');
+  }
+});
+document.getElementById('btnFull').addEventListener('click', () => {
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+  else document.exitFullscreen?.();
+});
+document.getElementById('btnOcultar').addEventListener('click', () => barra.classList.add('oculta'));
+document.getElementById('btnMostrarBarra').addEventListener('click', () => barra.classList.remove('oculta'));
+
+conectar();
+</script>
+</body>
+</html>

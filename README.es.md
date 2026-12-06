@@ -22,6 +22,8 @@ vacíos. Para servirlo en local:
 python3 -m http.server 8000   # y abre http://localhost:8000/
 ```
 
+**¿Tu equipo tiene gráfica integrada y quieres probarlo en Ultra?** Puedes ejecutarlo en la GPU de Google Colab estilo *cloud gaming* y jugarlo en tiempo real desde tu navegador: consulta la guía en [`colab/LEEME.md`](colab/LEEME.md) o ábrelo directo en [![Abrir en Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/JesusGalindez/threejs-ocean-simulator-skills/blob/main/colab/jugar-en-gpu.ipynb).
+
 **Pilotar el yate:** en el panel *Escena* elige `barco → yate D50 de 15 m`, marca
 `pilotar` y usa **W/S** o ↑/↓ para la velocidad y **A/D** o ←/→ para el timón.
 Arrastra para orbitar, rueda para acercar, **H** oculta los controles.

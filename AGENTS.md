@@ -13,6 +13,7 @@ archivo. Se edita aquí.
   del fabricante no se publican: van en `yate/referencias/`, ignorada por git.
 - `velero/` — velero de 12 m (TypeScript + Vite) que se incrusta en el HTML.
 - `arnes/` — pruebas y mediciones (ver `arnes/LEEME.md`).
+- `colab/` — ejecución remota estilo *cloud gaming* en la GPU de Google Colab (`servidor.py`, `cliente.html`, `jugar-en-gpu.ipynb`, guía en `colab/LEEME.md`).
 - `docs/mejoras-oceano.md` — documento de diseño e historia del mar (parte es anterior al
   código actual; manda el código).
 
